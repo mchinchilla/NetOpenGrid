@@ -62,6 +62,11 @@ public sealed class NetOpenGridAssetOptions
     /// </summary>
     public IList<string> ExtraStylesheets { get; } = new StylesheetUrlList();
 
+    private int _assetsMapped;
+
+    /// <summary>True the first time it is called: the embedded assets are mapped once per application.</summary>
+    internal bool TryMarkAssetsMapped() => Interlocked.Exchange(ref _assetsMapped, 1) == 0;
+
     internal string NormalizedAssetPrefix => Normalize(AssetPrefix);
     internal string? NormalizedCssPath => CssPath is null ? null : Normalize(CssPath);
 

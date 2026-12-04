@@ -22,8 +22,15 @@ public sealed record PageResult<T>(IReadOnlyList<T> Items, int TotalCount, int P
         }
     }
 
-    public bool HasPrevious => Page > 1;
-    public bool HasNext => Page < TotalPages;
+    /// <summary>
+    /// Set by keyset paging (<c>WithKeysetPaging</c>): where the page sits and the cursors that lead
+    /// away from it. Null for a page loaded with OFFSET. In keyset mode <see cref="Page"/> is always 1
+    /// and <see cref="TotalCount"/> follows <see cref="GridKeysetPage.CountKind"/>.
+    /// </summary>
+    public GridKeysetPage? Keyset { get; init; }
+
+    public bool HasPrevious => Keyset?.HasPrevious ?? Page > 1;
+    public bool HasNext => Keyset?.HasNext ?? Page < TotalPages;
 
     public static PageResult<T> Empty(int page, int pageSize) => new([], 0, page, pageSize);
 }

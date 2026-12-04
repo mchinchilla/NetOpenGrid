@@ -1,6 +1,7 @@
 using NetOpenGrid.Application.Binding;
 using NetOpenGrid.Application.Options;
 using NetOpenGrid.Domain.GridQuerying;
+using NetOpenGrid.Domain.Results;
 
 namespace NetOpenGrid.Infrastructure.Runtime;
 
@@ -19,6 +20,16 @@ public sealed record GridRowsResponse(string Html, int TotalCount, int Page, int
     /// <c>X-Grid-Invalid-Filters</c> header (a JSON array) and the client marks their chips as invalid.
     /// </summary>
     public IReadOnlyList<string> InvalidFilters { get; init; } = [];
+
+    /// <summary>
+    /// Set for a grid with keyset paging: whether there is a previous and a next page, and the
+    /// cursors that reach them. <see cref="Page"/> and <see cref="PageCount"/> mean nothing then, and
+    /// <see cref="TotalCount"/> is the bounded count, or the rows of this page when nothing is
+    /// counted (<see cref="GridKeysetPage.CountKind"/>). The rows endpoint sends it in the
+    /// <c>X-Grid-Paging</c>, <c>X-Grid-Has-Prev</c>, <c>X-Grid-Has-Next</c>, <c>X-Grid-Prev-Cursor</c>,
+    /// <c>X-Grid-Next-Cursor</c> and <c>X-Grid-Count</c> headers.
+    /// </summary>
+    public GridKeysetPage? Keyset { get; init; }
 }
 
 /// <summary>Wire format of the filter value labels (field → raw value → label).</summary>
@@ -65,8 +76,16 @@ public sealed class GridExport(
     public int MaxRows { get; } = maxRows;
     public bool ExceedsLimit => TotalCount > MaxRows;
 
-    public string LimitMessage =>
-        $"The export has {TotalCount} rows, above the limit of {MaxRows}. Narrow it down with filters.";
+    /// <summary>
+    /// The count stopped at the limit: <see cref="TotalCount"/> is <see cref="MaxRows"/> + 1 and
+    /// means "more than <see cref="MaxRows"/>". A source that streams its export counts this way,
+    /// so that an export that is going to be refused never counts millions of rows first.
+    /// </summary>
+    public bool TotalCountIsCapped { get; init; }
+
+    public string LimitMessage => TotalCountIsCapped
+        ? $"The export has more than {MaxRows} rows, the limit. Narrow it down with filters."
+        : $"The export has {TotalCount} rows, above the limit of {MaxRows}. Narrow it down with filters.";
 
     public Task WriteToAsync(Stream output, CancellationToken cancellationToken = default) =>
         writeToAsync(output, cancellationToken);
@@ -85,6 +104,12 @@ public interface IGridRuntime
 
     /// <summary>Formats this grid offers (<c>WithExportFormats</c>).</summary>
     GridExportFormats ExportFormats { get; }
+
+    /// <summary>
+    /// Names of the values this grid takes from the route (<c>WithContextParameters</c>). The data
+    /// endpoints answer 404 to a request whose route lacks one of them.
+    /// </summary>
+    IReadOnlyList<string> ContextParameters => [];
 
     [Obsolete("Buffers the whole file in memory. Use CreateExportAsync and stream it instead.")]
     ValueTask<(string FileName, string Csv)> RenderExportAsync(GridRequestValues values, CancellationToken cancellationToken = default);

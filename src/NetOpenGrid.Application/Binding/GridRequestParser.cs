@@ -28,6 +28,7 @@ public static class GridRequestParser
     private const string SortParam = "sort";
     private const string FilterParam = "filter";
     private const string SearchParam = "q";
+    private const string CursorParam = "cursor";
     private const int MaxSearchLength = 200;
 
     public static GridQueryNormalization Parse<T>(GridRequestValues values, GridOptions<T> options)
@@ -37,7 +38,9 @@ public static class GridRequestParser
 
         var warnings = new List<string>();
 
-        var page = Math.Max(ParseIntOr(values.Get(PageParam), 1), PageRequest.FirstPage);
+        // Keyset paging has no page numbers: the position travels in the cursor.
+        var keyset = options.Keyset is not null;
+        var page = keyset ? PageRequest.FirstPage : Math.Max(ParseIntOr(values.Get(PageParam), 1), PageRequest.FirstPage);
         var requestedPageSize = ParseIntOr(values.Get(PageSizeParam), options.DefaultPageSize);
         var pageSize = Math.Clamp(requestedPageSize, 1, options.MaxPageSize);
 
@@ -50,8 +53,8 @@ public static class GridRequestParser
         var invalidFilters = new List<FilterDescriptor>();
         var filters = ParseFilters(values.GetAll(FilterParam), options, warnings, invalidFilters);
         var search = ParseSearch(values.Get(SearchParam), warnings);
-        var groupBy = ParseGroupBy(values, options, warnings);
-        var expanded = ParseExpanded(values, warnings);
+        var groupBy = keyset ? IgnoreGroupBy(values, warnings) : ParseGroupBy(values, options, warnings);
+        var expanded = keyset ? [] : ParseExpanded(values, warnings);
 
         var query = new GridQuery(
             new PageRequest(page, pageSize),
@@ -59,13 +62,46 @@ public static class GridRequestParser
             filters,
             search,
             groupBy,
-            expanded);
+            expanded)
+        {
+            Cursor = keyset ? ParseCursor(values.Get(CursorParam), warnings) : null
+        };
 
         return new GridQueryNormalization(query, warnings) { InvalidFilters = invalidFilters };
     }
 
     private const int MaxGroupLevels = 3;
     private const int MaxExpandedPaths = 100;
+
+    /// <summary>
+    /// The cursor as it came, when it is short enough to be one. Its content is checked by the data
+    /// source against the order of the request; here it is only kept from being arbitrarily large.
+    /// </summary>
+    private static string? ParseCursor(string? raw, List<string> warnings)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        if (raw.Length > Keyset.GridKeysetCursor.MaxLength)
+        {
+            warnings.Add("Ignored oversized cursor.");
+            return null;
+        }
+
+        return raw;
+    }
+
+    private static List<string> IgnoreGroupBy(GridRequestValues values, List<string> warnings)
+    {
+        if (values.GetAll("groupby").Count > 0)
+        {
+            warnings.Add("Ignored 'groupby': a grid with keyset paging does not group.");
+        }
+
+        return [];
+    }
 
     private static List<string> ParseGroupBy<T>(
         GridRequestValues values,
@@ -278,6 +314,11 @@ public static class GridRequestParser
             case FilterOperator.LessThan:
             case FilterOperator.LessThanOrEqual:
                 return parser(value, out _);
+
+            case FilterOperator.Between:
+                return FilterRange.TrySplit(value, out var from, out var to)
+                    && (from is null || parser(from, out _))
+                    && (to is null || parser(to, out _));
 
             case FilterOperator.In:
                 foreach (var element in JsonSerializer.Deserialize<List<string?>>(value) ?? [])

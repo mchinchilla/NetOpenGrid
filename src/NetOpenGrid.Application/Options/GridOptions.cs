@@ -64,6 +64,26 @@ public sealed class GridOptions<T>
     /// <summary>Virtual scrolling instead of paging (null: classic pager).</summary>
     public GridVirtualScroll? VirtualScroll { get; init; }
 
+    /// <summary>
+    /// Keyset (seek) paging: next / previous / first with an opaque cursor, no OFFSET and no exact
+    /// count. Null (default) keeps page numbers. Needs a data source that implements
+    /// <c>IGridKeysetSource</c>, such as <c>EFCoreGridDataSource</c>.
+    /// </summary>
+    public GridKeysetPaging<T>? Keyset { get; init; }
+
+    /// <summary>
+    /// Names of the values this grid takes from the route (<c>/c/{tenant}/…</c>, <c>/plans/{planId}/…</c>)
+    /// and hands to its data source as <c>GridQuery.Context</c>. Never read from the query string.
+    /// A request that lacks one of them is answered 404.
+    /// </summary>
+    public IReadOnlyList<string> ContextParameters { get; init; } = [];
+
+    /// <summary>
+    /// Max filtered rows a value list looks at (null: all of them). With a limit the list holds the
+    /// values found in those rows and shows no counts.
+    /// </summary>
+    public int? FilterValuesScanLimit { get; init; }
+
     /// <summary>Drop zone above the table: drag a column header in to group by it, drag chips to reorder levels.</summary>
     public bool EnableGroupPanel { get; init; } = true;
 

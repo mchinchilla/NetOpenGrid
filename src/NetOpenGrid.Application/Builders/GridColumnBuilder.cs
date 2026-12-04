@@ -38,6 +38,9 @@ public sealed class GridColumnBuilder<TSource, TKey>
     private GridAggregate _aggregates = GridAggregate.None;
     private Func<GridAggregate, decimal, string?>? _aggregateFormat;
     private string? _excelFormat;
+    private Func<TKey, string?>? _exportFormat;
+    private GridFilterEditor _filterEditor = GridFilterEditor.Auto;
+    private bool _rangeFilter;
     private GridFilterValueLabelResolver? _filterValueLabels;
 
     internal GridColumnBuilder(string field, Func<TSource, TKey> selector) : this(field, selector, null)
@@ -266,6 +269,44 @@ public sealed class GridColumnBuilder<TSource, TKey>
         return this;
     }
 
+    /// <summary>
+    /// Text of this column in exports (CSV and xlsx) when it must differ from the screen: a number
+    /// with its middle digits masked, an id shortened. The file gets this text and nothing else of
+    /// the value: xlsx writes it as a text cell instead of the typed number or date.
+    /// </summary>
+    public GridColumnBuilder<TSource, TKey> ExportFormat(Func<TKey, string?> formatter)
+    {
+        ArgumentNullException.ThrowIfNull(formatter);
+        _exportFormat = formatter;
+        return this;
+    }
+
+    /// <summary>
+    /// Adds the "between" operator to this numeric or date column: a range with both ends
+    /// inclusive and either one optional (<c>filter=started:between:2026-01-01..2026-01-31</c>).
+    /// On a date-and-time column an upper end written as a plain date covers that whole day.
+    /// The built-in sources (in memory, EF Core, Npgsql) translate it to
+    /// <c>col &gt;= @from AND col &lt;= @to</c> with parameters; a data source of your own has to
+    /// handle <c>FilterOperator.Between</c> (see <c>FilterRange</c>) before a column asks for it.
+    /// </summary>
+    public GridColumnBuilder<TSource, TKey> WithRangeFilter()
+    {
+        _rangeFilter = true;
+        return this;
+    }
+
+    /// <summary>
+    /// Picks the filter popover of this column. By default text, enum and boolean columns get the
+    /// value checklist and the rest get operator + value; <see cref="GridFilterEditor.Operators"/>
+    /// gives a text column "contains / starts with / ends with" instead of the checklist, which is
+    /// what a column with as many values as rows (a phone number, a name) needs.
+    /// </summary>
+    public GridColumnBuilder<TSource, TKey> FilterEditor(GridFilterEditor editor)
+    {
+        _filterEditor = editor;
+        return this;
+    }
+
     internal GridColumn<TSource> Build()
     {
         if (_aggregates != GridAggregate.None && !AggregateSupport<TSource, TKey>.IsNumeric)
@@ -289,11 +330,26 @@ public sealed class GridColumnBuilder<TSource, TKey>
         if (filterable)
         {
             var preset = FilterPresets.For(dataType);
-            var requested = _allowedOps & preset;
+
+            // "between" is asked for with WithRangeFilter(), never implied: a data source written
+            // before the operator existed must not start receiving it.
+            var requested = _allowedOps & preset & ~FilterOpSet.Between;
+            if (_rangeFilter)
+            {
+                requested |= preset & FilterOpSet.Between;
+            }
+
             (filterFactory, allowedOps) = ResolveFilterFactory(requested);
             if (allowedOps == FilterOpSet.None)
             {
                 filterFactory = null;
+            }
+
+            if (_rangeFilter && !allowedOps.HasFlag(FilterOpSet.Between))
+            {
+                throw new GridConfigurationException(
+                    $"Column '{_field}' cannot have a range filter: WithRangeFilter() needs a filterable numeric or date column " +
+                    "(a nullable one, such as int? or DateTime?, needs DataType(...) and a value parser to be filterable at all).");
             }
         }
 
@@ -327,12 +383,25 @@ public sealed class GridColumnBuilder<TSource, TKey>
             HideBelow = _hideBelow,
             RawValue = BuildRawValue(),
             ExcelFormat = _excelFormat,
+            ExportFormat = BuildExportFormat(),
+            FilterEditor = _filterEditor,
             Aggregates = _aggregates,
             AggregateValue = _aggregates == GridAggregate.None ? null : AggregateSupport<TSource, TKey>.ValueSelector(_selector),
             AggregateFormat = _aggregates == GridAggregate.None
                 ? null
                 : _aggregateFormat ?? AggregateSupport<TSource, TKey>.Formatter(_formatter ?? DefaultValueFormatter<TKey>.Format)
         };
+    }
+
+    private Func<TSource, string?>? BuildExportFormat()
+    {
+        if (_exportFormat is not { } formatter)
+        {
+            return null;
+        }
+
+        var selector = _selector;
+        return item => formatter(selector(item));
     }
 
     private Func<TSource, object?> BuildRawValue()
@@ -555,7 +624,7 @@ internal static class FilterPresets
     public static FilterOpSet For(ColumnDataType dataType) => dataType switch
     {
         ColumnDataType.Text => FilterOpSet.Text,
-        ColumnDataType.Numeric or ColumnDataType.Date => FilterOpSet.Numeric,
+        ColumnDataType.Numeric or ColumnDataType.Date => FilterOpSet.Numeric | FilterOpSet.Between,
         ColumnDataType.Boolean or ColumnDataType.Enum or ColumnDataType.Unknown => FilterOpSet.EqualityOnly,
         _ => FilterOpSet.EqualityOnly
     };

@@ -13,5 +13,8 @@ public enum FilterOperator
     LessThanOrEqual,
     IsEmpty,
     IsNotEmpty,
-    In
+    In,
+
+    /// <summary>Inclusive range, <c>from..to</c>; either end may be left out (<c>from..</c>, <c>..to</c>).</summary>
+    Between
 }

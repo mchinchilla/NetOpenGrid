@@ -131,6 +131,14 @@ public sealed class NetOpenGridLocalizationOptions
             ["pager.rowsPerPage"] = "Rows per page",
             ["pager.prev"] = "Prev",
             ["pager.next"] = "Next",
+            ["pager.first"] = "First",
+            ["range.keysetPage"] = "{n} on this page",
+            ["filter.values.more"] = "Showing the first {shown} values. Type to search for more.",
+            ["filter.range.from"] = "From",
+            ["filter.range.to"] = "To",
+            ["chips.between"] = "between {from} and {to}",
+            ["chips.from"] = "from {from}",
+            ["chips.to"] = "up to {to}",
             ["records.one"] = "1 record",
             ["records.many"] = "{n} records",
             ["range.empty"] = "No records",
@@ -204,7 +212,8 @@ public sealed class NetOpenGridLocalizationOptions
             ["ops.lt"] = "less than",
             ["ops.lte"] = "less or equal",
             ["ops.is-empty"] = "is empty",
-            ["ops.is-not-empty"] = "is not empty"
+            ["ops.is-not-empty"] = "is not empty",
+            ["ops.between"] = "between"
         },
         ["es"] = new Dictionary<string, string>
         {
@@ -217,6 +226,14 @@ public sealed class NetOpenGridLocalizationOptions
             ["pager.rowsPerPage"] = "Filas por página",
             ["pager.prev"] = "Anterior",
             ["pager.next"] = "Siguiente",
+            ["pager.first"] = "Primera",
+            ["range.keysetPage"] = "{n} en esta página",
+            ["filter.values.more"] = "Mostrando los primeros {shown} valores. Escribe para buscar más.",
+            ["filter.range.from"] = "Desde",
+            ["filter.range.to"] = "Hasta",
+            ["chips.between"] = "entre {from} y {to}",
+            ["chips.from"] = "desde {from}",
+            ["chips.to"] = "hasta {to}",
             ["records.one"] = "1 registro",
             ["records.many"] = "{n} registros",
             ["range.empty"] = "Sin registros",
@@ -290,7 +307,8 @@ public sealed class NetOpenGridLocalizationOptions
             ["ops.lt"] = "menor que",
             ["ops.lte"] = "menor o igual",
             ["ops.is-empty"] = "está vacío",
-            ["ops.is-not-empty"] = "no está vacío"
+            ["ops.is-not-empty"] = "no está vacío",
+            ["ops.between"] = "entre"
         }
     };
 }

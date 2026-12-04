@@ -30,7 +30,7 @@ internal sealed class ParsableFilterStrategy<TSource, TKey>(
     {
         get
         {
-            var ops = FilterOpSet.Numeric | FilterOpSet.In;
+            var ops = FilterOpSet.Numeric | FilterOpSet.In | FilterOpSet.Between;
             if (SupportsEmptyValues)
             {
                 ops |= FilterOpSet.IsEmpty | FilterOpSet.IsNotEmpty;
@@ -55,6 +55,8 @@ internal sealed class ParsableFilterStrategy<TSource, TKey>(
                 return SupportsEmptyValues ? new Lambda(item => selector(item) is not null) : null;
             case FilterOperator.In:
                 return CreateIn(rawValue ?? string.Empty);
+            case FilterOperator.Between:
+                return CreateBetween(rawValue);
         }
 
         if (!parser(rawValue ?? string.Empty, out var target))
@@ -101,6 +103,61 @@ internal sealed class ParsableFilterStrategy<TSource, TKey>(
         }
 
         return new Lambda(item => selector(item) is { } key && targets.Contains(key));
+    }
+
+    /// <summary>
+    /// <c>from..to</c>, inclusive, either end optional. A date-only upper end on a date-and-time key
+    /// covers its whole day (see <see cref="FilterRange.UpperBound"/>). A null key is never in a range.
+    /// </summary>
+    private IFilterStrategy<TSource> CreateBetween(string? rawValue)
+    {
+        if (!FilterRange.TrySplit(rawValue, out var fromRaw, out var toRaw))
+        {
+            return NeverMatch<TSource>.Instance;
+        }
+
+        var hasFrom = fromRaw is not null;
+        var hasTo = toRaw is not null;
+        TKey from = default!;
+        TKey to = default!;
+        var toExclusive = false;
+
+        if (hasFrom && !parser(fromRaw!, out from))
+        {
+            return NeverMatch<TSource>.Instance;
+        }
+
+        if (hasTo)
+        {
+            if (!parser(toRaw!, out to) || to is null)
+            {
+                return NeverMatch<TSource>.Instance;
+            }
+
+            to = (TKey)FilterRange.UpperBound(to, toRaw!, out toExclusive);
+        }
+
+        return new Lambda(item =>
+        {
+            var key = selector(item);
+            if (key is null)
+            {
+                return false;
+            }
+
+            if (hasFrom && KeyComparer.Compare(key, from) < 0)
+            {
+                return false;
+            }
+
+            if (!hasTo)
+            {
+                return true;
+            }
+
+            var upper = KeyComparer.Compare(key, to);
+            return toExclusive ? upper < 0 : upper <= 0;
+        });
     }
 
     /// <summary>Null keys sort below every value.</summary>

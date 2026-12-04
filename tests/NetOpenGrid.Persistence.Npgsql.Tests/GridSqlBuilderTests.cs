@@ -121,6 +121,63 @@ public class GridSqlBuilderTests
         Assert.Contains("p.code; DROP TABLE providers --", ex.Errors.Keys);
     }
 
+    private static GridSqlMap DatedMap() => new(
+        Projection: @"SELECT p.code AS ""Code"", p.credit_limit AS ""CreditLimit"", p.creation_date AS ""CreatedDate"" FROM providers p",
+        BaseWhere: "p.active = TRUE",
+        Columns: new Dictionary<string, GridSqlColumn>
+        {
+            ["code"] = new("p.code", typeof(string), OutputAlias: "Code", Searchable: true),
+            ["creditLimit"] = new("p.credit_limit", typeof(decimal), OutputAlias: "CreditLimit", Searchable: false),
+            ["createdDate"] = new("p.creation_date", typeof(DateTime), OutputAlias: "CreatedDate", Searchable: false),
+        },
+        DefaultOrderBy: "p.provider_id");
+
+    [Fact]
+    public void Between_Binds_Both_Ends_As_Parameters_And_Includes_Them()
+    {
+        var (sql, ps) = GridSqlBuilder.BuildWhere(DatedMap(), Q(new FilterDescriptor("creditLimit", FilterOperator.Between, "100..2500.50")), null);
+
+        Assert.Equal("WHERE (p.active = TRUE) AND (p.credit_limit >= @p0 AND p.credit_limit <= @p1)", sql);
+        Assert.Equal([100m, 2500.50m], ps.Select(static p => p.Value));
+    }
+
+    [Fact]
+    public void Between_With_One_End_Is_A_Single_Bound()
+    {
+        var (from, fromPs) = GridSqlBuilder.BuildWhere(DatedMap(), Q(new FilterDescriptor("creditLimit", FilterOperator.Between, "100..")), null);
+        Assert.EndsWith("AND (p.credit_limit >= @p0)", from, StringComparison.Ordinal);
+        Assert.Equal(100m, Assert.Single(fromPs).Value);
+
+        var (to, toPs) = GridSqlBuilder.BuildWhere(DatedMap(), Q(new FilterDescriptor("creditLimit", FilterOperator.Between, "..100")), null);
+        Assert.EndsWith("AND (p.credit_limit <= @p0)", to, StringComparison.Ordinal);
+        Assert.Equal(100m, Assert.Single(toPs).Value);
+    }
+
+    [Fact]
+    public void Between_Dates_Covers_The_Whole_Last_Day()
+    {
+        var (sql, ps) = GridSqlBuilder.BuildWhere(DatedMap(), Q(new FilterDescriptor("createdDate", FilterOperator.Between, "2026-03-01..2026-03-31")), null);
+
+        // A plain date as the upper end of a date-and-time column: "before the next day".
+        Assert.EndsWith("AND (p.creation_date >= @p0 AND p.creation_date < @p1)", sql, StringComparison.Ordinal);
+        Assert.Equal(new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc), ps[0].Value);
+        Assert.Equal(new DateTime(2026, 4, 1, 0, 0, 0, DateTimeKind.Utc), ps[1].Value);
+        Assert.DoesNotContain("2026", sql, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("abc..5")]
+    [InlineData("5")]
+    [InlineData("..")]
+    public void Between_That_Does_Not_Parse_Is_A_Client_Error(string range)
+    {
+        var q = Q(new FilterDescriptor("creditLimit", FilterOperator.Between, range));
+
+        var ex = Assert.Throws<GridQueryException>(() => GridSqlBuilder.BuildWhere(DatedMap(), q, null));
+
+        Assert.Contains("creditLimit", ex.Errors.Keys);
+    }
+
     [Fact]
     public void Value_Is_Parsed_To_The_Column_Clr_Type()
     {

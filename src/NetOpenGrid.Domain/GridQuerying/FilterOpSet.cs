@@ -16,11 +16,12 @@ public enum FilterOpSet : ushort
     IsEmpty = 1 << 9,
     IsNotEmpty = 1 << 10,
     In = 1 << 11,
+    Between = 1 << 12,
 
     Text = Equals | NotEquals | Contains | StartsWith | EndsWith | IsEmpty | IsNotEmpty | In,
     Numeric = Equals | NotEquals | GreaterThan | GreaterThanOrEqual | LessThan | LessThanOrEqual | In,
     EqualityOnly = Equals | NotEquals | IsEmpty | IsNotEmpty | In,
-    All = Text | Numeric
+    All = Text | Numeric | Between
 }
 
 public static class FilterOperatorMapper
@@ -37,6 +38,7 @@ public static class FilterOperatorMapper
     private const string IsEmptyToken = "is-empty";
     private const string IsNotEmptyToken = "is-not-empty";
     private const string InToken = "in";
+    private const string BetweenToken = "between";
 
     public static bool TryParse(string? raw, out FilterOperator op)
     {
@@ -54,6 +56,7 @@ public static class FilterOperatorMapper
             case IsEmptyToken: op = FilterOperator.IsEmpty; return true;
             case IsNotEmptyToken: op = FilterOperator.IsNotEmpty; return true;
             case InToken: op = FilterOperator.In; return true;
+            case BetweenToken: op = FilterOperator.Between; return true;
             default: op = default; return false;
         }
     }
@@ -101,6 +104,7 @@ public static class FilterOperatorMapper
         FilterOperator.IsEmpty => IsEmptyToken,
         FilterOperator.IsNotEmpty => IsNotEmptyToken,
         FilterOperator.In => InToken,
+        FilterOperator.Between => BetweenToken,
         _ => throw new ArgumentOutOfRangeException(nameof(op), op, null)
     };
 
@@ -118,6 +122,7 @@ public static class FilterOperatorMapper
         FilterOperator.IsEmpty => FilterOpSet.IsEmpty,
         FilterOperator.IsNotEmpty => FilterOpSet.IsNotEmpty,
         FilterOperator.In => FilterOpSet.In,
+        FilterOperator.Between => FilterOpSet.Between,
         _ => FilterOpSet.None
     };
 

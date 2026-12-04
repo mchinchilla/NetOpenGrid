@@ -172,6 +172,11 @@ public static class GridSqlBuilder
             return $"{col} = ANY({arrayName})";
         }
 
+        if (filter.Operator is FilterOperator.Between)
+        {
+            return AppendRange(column, filter, parameters);
+        }
+
         object value;
         try
         {
@@ -205,6 +210,42 @@ public static class GridSqlBuilder
             FilterOperator.LessThanOrEqual => $"{col} <= {name}",
             _ => throw new ArgumentOutOfRangeException(nameof(filter), $"Unsupported operator {filter.Operator}."),
         };
+    }
+
+    /// <summary>
+    /// <c>from..to</c>, inclusive, either end optional. A date-only upper end on a date-and-time
+    /// column becomes "before the next day", like in every other engine (<see cref="FilterRange"/>).
+    /// A range that does not split or does not parse is a client-input problem: 400, not 500.
+    /// </summary>
+    private static string AppendRange(GridSqlColumn column, FilterDescriptor filter, List<NpgsqlParameter> parameters)
+    {
+        if (!FilterRange.TrySplit(filter.Value, out var fromRaw, out var toRaw))
+        {
+            throw InvalidFilterValue(filter.Field);
+        }
+
+        var col = column.SqlExpression;
+        var conditions = new List<string>(2);
+
+        try
+        {
+            if (fromRaw is not null)
+            {
+                conditions.Add($"{col} >= {Bind(parameters, Parse(fromRaw, column.ClrType))}");
+            }
+
+            if (toRaw is not null)
+            {
+                var upper = FilterRange.UpperBound(Parse(toRaw, column.ClrType), toRaw, out var exclusive);
+                conditions.Add($"{col} {(exclusive ? "<" : "<=")} {Bind(parameters, upper)}");
+            }
+        }
+        catch (Exception ex) when (ex is FormatException or NotSupportedException)
+        {
+            throw InvalidFilterValue(filter.Field);
+        }
+
+        return $"({string.Join(" AND ", conditions)})";
     }
 
     /// <summary>

@@ -4,7 +4,10 @@
 
   const THEME_KEY = 'netgrid:theme';
   const MAX_SEARCH = 200;
-  const PREFIX = () => window.__NETGRID__?.prefix || '/netgrid';
+  // Prefix of the data endpoints, per grid: a grid mounted under a route with parameters (/c/{tenant}/grids) gets its
+  // own, already filled in for the page that rendered it (/c/acme/grids). Without an id, the last one published.
+  const PREFIX = (id) => (id !== undefined && window.__NETGRID__?.prefixes?.[id]) || window.__NETGRID__?.prefix || '/netgrid';
+  const RANGE = '..';
 
   const isEmptyOp = (op) => op === 'is-empty' || op === 'is-not-empty';
 
@@ -30,6 +33,8 @@
 
       ng.locale = state.locale;
       ng.prefix = state.prefix;
+      ng.prefixes = ng.prefixes || {};
+      if (state.prefix) ng.prefixes[state.id] = state.prefix;
     }
   };
 
@@ -58,6 +63,12 @@
     'range.format': '{from}-{to} of {total}',
     'records.manyCapped': 'more than {n} records',
     'range.formatCapped': '{from}-{to} of more than {total}',
+    'range.keysetPage': '{n} on this page',
+    'filter.values.more': 'Showing the first {shown} values. Type to search for more.',
+    'chips.between': 'between {from} and {to}',
+    'chips.from': 'from {from}',
+    'chips.to': 'up to {to}',
+    'ops.between': 'between',
     'select.selected.one': '1 selected',
     'select.selected.many': '{n} selected',
     'bulk.unavailable': 'Not available for some of the selected rows',
@@ -110,8 +121,11 @@
   // re-appended on each address-bar write, so the query string grows without bound and the
   // server receives two contradictory values. HostParamPreservationTests reads the keys back
   // out of toParams and fails if this set does not cover them.
+  // Asked of the document each time, not remembered: after an htmx swap takes the keyset grid away
+  // (a boosted link to another page), 'cursor' belongs to the host again.
+  const keysetOnPage = () => document.querySelector('[data-netgrid-pager="keyset"]') !== null;
   const GRID_PARAMS = new Set([
-    'page', 'pageSize', 'sort', 'filter', 'q', 'groupby', 'expand', 'cols', 'hide',
+    'page', 'pageSize', 'sort', 'filter', 'q', 'groupby', 'expand', 'cols', 'hide', 'cursor',
   ]);
 
   // Re-attaches the host page's own parameters to a grid query.
@@ -127,7 +141,8 @@
   // the URL into persisted state. Only the address bar carries them.
   function withHostParams(params) {
     for (const [key, value] of new URLSearchParams(window.location.search)) {
-      if (!GRID_PARAMS.has(key)) params.append(key, value);
+      // 'cursor' is the grid's only on a page with a keyset-paged grid; anywhere else it stays the host's.
+      if (!GRID_PARAMS.has(key) || (key === 'cursor' && !keysetOnPage())) params.append(key, value);
     }
     return params;
   }
@@ -135,6 +150,8 @@
   function toParams(state, excludeField) {
     const params = new URLSearchParams();
     if (state.page > 1) params.set('page', String(state.page));
+    // Keyset paging: the position is the cursor, never a page number.
+    if (state.cursor) params.set('cursor', state.cursor);
     if (!state.pageSizeLocked) params.set('pageSize', String(state.pageSize));
     for (const sort of state.sorts) {
       params.append('sort', `${sort.field}:${sort.dir}`);
@@ -164,6 +181,9 @@
   // se registraba como console.error (htmx:sendAbort), y sin `source` todos los grids de la
   // página compartían la cola de <body> y la request pendiente de uno descartaba la de otro.
   const inflight = new Map();
+
+  // Debounce of the value list's server search, per grid (a timer has no business in Alpine's reactive state).
+  const listTimers = new Map();
 
   // Virtual-scroll bookkeeping per grid, kept outside Alpine (large HTML strings and a Map of
   // blocks do not need, and should not pay for, reactivity).
@@ -207,8 +227,18 @@
   // What decides which rows are on screen: page, page size, sort, filters, search, grouping.
   // A page-scoped selection (WithSelectionScope(Page)) is emptied when this changes.
   const selectionQuery = (state) => JSON.stringify([
-    state.isVirtual?.() ? 1 : state.page, state.pageSize, state.sorts, state.filters, state.q, state.groupBy
+    state.isVirtual?.() ? 1 : state.page, state.pageSize, state.sorts, state.filters, state.q, state.groupBy, state.cursor || ''
   ]);
+
+  // Keyset paging. What a cursor belongs to: page size, sort, filters and search. When any of them changes the cursor
+  // is dropped and the grid starts over at the first page (the server refuses such a cursor too).
+  const keysetQuery = (state) => JSON.stringify([state.pageSize, state.sorts, state.filters, state.q]);
+
+  const writeAddress = (state) => {
+    const query = withHostParams(toParams(state)).toString();
+    window.history.replaceState(null, '', `${window.location.pathname}${query ? '?' + query : ''}`);
+    return query;
+  };
 
   // Messages the host page may send, as a DOM event on this document or (from a same-origin
   // parent, when the grid lives in an iframe) through postMessage.
@@ -265,11 +295,16 @@
       state.pageSize = state.virtualCfg.blockSize;
     }
 
+    if (state.isKeyset?.()) {
+      state.page = 1;
+      const signature = keysetQuery(state);
+      if (state.keysetSignature !== null && state.keysetSignature !== signature) state.cursor = '';
+      state.keysetSignature = signature;
+    }
+
     // The address bar is the only place the host page's own parameters are carried through —
     // see withHostParams for why this does not belong inside toParams.
-    const params = withHostParams(toParams(state));
-    const query = params.toString();
-    window.history.replaceState(null, '', `${window.location.pathname}${query ? '?' + query : ''}`);
+    const query = writeAddress(state);
 
     const body = document.getElementById(`${state.id}-body`);
     if (!body) return;
@@ -280,7 +315,7 @@
 
     state.loading = true;
     try {
-      const response = await fetch(`${PREFIX()}/${state.id}/rows${query ? '?' + query : ''}`, {
+      const response = await fetch(`${PREFIX(state.id)}/${state.id}/rows${query ? '?' + query : ''}`, {
         headers: { 'HX-Request': 'true' },
         signal: controller.signal
       });
@@ -293,6 +328,12 @@
       const refocus = body.contains(document.activeElement);
       swapHtml(body, html);
       state.applyRowsMeta(response.headers);
+      // The server answered with the first page (a cursor it refused, or one whose rows are gone):
+      // the address must not keep a cursor that no longer says where the grid is.
+      if (state.isKeyset?.() && state.cursor && !state.meta.keyset.hasPrev) {
+        state.cursor = '';
+        writeAddress(state);
+      }
       if (state.isVirtual?.()) state.virtualReset(body);
       else state.restoreDetails(true);
       state.syncRoving(refocus);
@@ -346,6 +387,11 @@
       editing: null,
       editingOp: 'equals',
       editingValue: '',
+      editingFrom: '',
+      editingTo: '',
+      cursor: '',
+      keysetSignature: null,
+      listRequested: {},
       listItems: {},
       listMeta: {},
       listSearch: '',
@@ -359,7 +405,28 @@
         return Math.max(1, this.meta.pages);
       },
 
+      isKeyset() {
+        return Boolean(this.meta.keyset);
+      },
+
+      get hasPrevPage() {
+        return this.isKeyset() ? Boolean(this.meta.keyset.hasPrev && this.meta.keyset.prev) : this.page > 1;
+      },
+
+      get hasNextPage() {
+        return this.isKeyset() ? Boolean(this.meta.keyset.hasNext && this.meta.keyset.next) : this.page < this.totalPages;
+      },
+
+      // Keyset paging counts nothing, or counts up to a cap: the label says what is known and no more.
+      keysetLabel(unknown) {
+        if (this.meta.total === 0) return L('range.empty');
+        if (this.meta.keyset.count === 'unknown') return unknown;
+        if (this.meta.capped) return L('records.manyCapped', { n: this.cappedTotal() });
+        return this.meta.total === 1 ? L('records.one') : L('records.many', { n: this.meta.total });
+      },
+
       get rangeLabel() {
+        if (this.isKeyset()) return this.keysetLabel(L('range.keysetPage', { n: this.meta.total }));
         if (this.meta.total === 0) return L('range.empty');
         const from = (this.page - 1) * this.pageSize + 1;
         const to = Math.min(this.page * this.pageSize, this.meta.total);
@@ -375,6 +442,7 @@
       },
 
       get recordsLabel() {
+        if (this.isKeyset()) return this.keysetLabel('');
         if (this.meta.capped) return L('records.manyCapped', { n: this.cappedTotal() });
         return this.meta.total === 1
           ? L('records.one')
@@ -410,6 +478,12 @@
           return values.length > 2
             ? L('chips.anyOfMore', { values: shown, n: values.length - 2 })
             : L('chips.anyOf', { values: shown });
+        }
+
+        if (f.op === 'between') {
+          const [from, to] = this.splitRange(f.value);
+          if (from && to) return L('chips.between', { from, to });
+          return from ? L('chips.from', { from }) : L('chips.to', { to });
         }
 
         const opText = L(`ops.${f.op}`);
@@ -490,6 +564,17 @@
         this.loadUserViews();
         this.loadHiddenColumns();
         this.seedFromUrl();
+        if (this.isKeyset()) {
+          this.page = 1;
+          // A cursor the server did not follow on this first paint (refused, or its rows are gone) leaves the address.
+          if (this.cursor && !this.meta.keyset.hasPrev) {
+            this.cursor = '';
+            writeAddress(this);
+          }
+          this.keysetSignature = keysetQuery(this);
+        } else {
+          this.cursor = '';
+        }
         this.selectionScope = this.$el.dataset.selectionScope === 'page' ? 'page' : 'all';
         selectionState(id).query = selectionQuery(this);
         selectionState(id).visible = new Set(this.currentPageIds());
@@ -779,6 +864,7 @@
 
         const params = toParams(this, null);
         params.delete('page');
+        params.delete('cursor');
         const view = { name, query: params.toString() };
         const same = (v) => v.name.toLocaleLowerCase() === name.toLocaleLowerCase();
         this.userViews = this.userViews.some(same)
@@ -1077,6 +1163,7 @@
 
         const page = parseInt(params.get('page'), 10);
         if (Number.isFinite(page) && page >= 1) this.page = page;
+        this.cursor = params.get('cursor') || '';
 
         const pageSize = parseInt(params.get('pageSize'), 10);
         if (Number.isFinite(pageSize) && pageSize >= 1) this.pageSize = pageSize;
@@ -1234,6 +1321,15 @@
             pages: Math.max(1, parseInt(headers.get('X-Grid-Page-Count'), 10) || 1),
             capped: headers.get('X-Grid-Total-Capped') === '1'
           };
+          if (headers.get('X-Grid-Paging') === 'keyset') {
+            this.meta.keyset = {
+              hasPrev: headers.get('X-Grid-Has-Prev') === '1',
+              hasNext: headers.get('X-Grid-Has-Next') === '1',
+              prev: headers.get('X-Grid-Prev-Cursor') || '',
+              next: headers.get('X-Grid-Next-Cursor') || '',
+              count: headers.get('X-Grid-Count') || 'unknown'
+            };
+          }
           this.page = this.meta.page;
           this.pageSize = this.meta.pageSize;
         }
@@ -1253,8 +1349,9 @@
       exportAs(format) {
         const params = toParams(this, null);
         params.delete('page');
+        params.delete('cursor');               // an export is the whole filtered set, never a page of it
         if (format && format !== 'csv') params.set('format', format);
-        window.location.href = `${PREFIX()}/${this.id}/export?${params.toString()}`;
+        window.location.href = `${PREFIX(this.id)}/${this.id}/export?${params.toString()}`;
       },
 
       exportCsv() {
@@ -1459,8 +1556,7 @@
               this.focusVirtualRow(Math.min(Math.max(from + delta * step, 0), this.meta.total - 1));
               return;
             }
-            const next = this.page + delta;
-            if (next < 1 || next > this.totalPages) return;
+            if (delta > 0 ? !this.hasNextPage : !this.hasPrevPage) return;
             this.cursorRow = 0;
             await this.go(delta);
             return;
@@ -1855,7 +1951,7 @@
         params.set('labels', '0');   // same query as the first block: the chips already have their labels
 
         try {
-          const response = await fetch(`${PREFIX()}/${this.id}/rows?${params.toString()}`, {
+          const response = await fetch(`${PREFIX(this.id)}/${this.id}/rows?${params.toString()}`, {
             headers: { 'HX-Request': 'true' },
             signal: vs.controller.signal
           });
@@ -1998,6 +2094,21 @@
         return op === 'is-empty' || op === 'is-not-empty';
       },
 
+      isRangeOp(op) {
+        return op === 'between';
+      },
+
+      isSingleValueOp(op) {
+        return !isEmptyOp(op) && op !== 'between';
+      },
+
+      // "from..to", either end optional.
+      splitRange(value) {
+        const raw = String(value ?? '');
+        const cut = raw.indexOf(RANGE);
+        return cut < 0 ? [raw.trim(), ''] : [raw.slice(0, cut).trim(), raw.slice(cut + RANGE.length).trim()];
+      },
+
       openFilter(field, event) {
         if (this.editing === field) {
           this.cancelEditing();
@@ -2007,49 +2118,115 @@
         this.editing = field;
         const existing = this.filters[field];
         this.editingOp = existing?.op || 'equals';
-        this.editingValue = existing?.value || '';
+        const range = existing?.op === 'between' ? this.splitRange(existing.value) : ['', ''];
+        this.editingValue = existing?.op === 'between' ? '' : existing?.value || '';
+        this.editingFrom = range[0];
+        this.editingTo = range[1];
         this.listSearch = '';
+        clearTimeout(listTimers.get(this.id));
 
         if (this.columnInfo(field)?.mode === 'list') {
           this.listItems[field] = null;
+          this.listMeta[field] = null;
+          this.listRequested[field] = '';
           this.loadListValues(field);
         }
 
         requestAnimationFrame(() => this.positionPopover(field));
       },
 
-      async loadListValues(field) {
+      // The list of one column's values. `search` is sent to the server, which looks for it among all the values, not
+      // only the ones it returned: that is how a column with thousands of values is filtered by a list of a hundred.
+      async loadListValues(field, search) {
         const params = toParams(this, field);
+        params.delete('page');
+        params.delete('cursor');
+        if (search) params.set('search', search);
         const query = params.toString();
         try {
-          const response = await fetch(`${PREFIX()}/${this.id}/values?field=${encodeURIComponent(field)}${query ? '&' + query : ''}`);
+          const response = await fetch(`${PREFIX(this.id)}/${this.id}/values?field=${encodeURIComponent(field)}${query ? '&' + query : ''}`);
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = await response.json();
 
           if (this.editing !== field) return;
+          // A slower answer for what was typed before must not replace the list of what is typed now.
+          if ((search || '') !== this.listServerSearch(field)) return;
 
           const selected = new Set(
             this.filters[field]?.op === 'in' ? parseInValues(this.filters[field].value) : []
           );
 
-          this.listItems[field] = (data.values || []).map((entry) => ({
+          // What the user ticked stays ticked while they search, also the values a search leaves out of the list:
+          // those are kept at the end, so "apply" still sends them.
+          const previous = this.listItems[field] || [];
+          for (const item of previous) {
+            if (item.checked) selected.add(item.value);
+            else selected.delete(item.value);
+          }
+
+          const hasCounts = data.hasCounts !== false;
+          const items = (data.values || []).map((entry) => ({
             value: entry.value,
-            count: entry.count,
+            count: hasCounts ? entry.count : null,
             checked: selected.has(entry.value)
           }));
-          this.listMeta[field] = { totalDistinct: data.totalDistinct || 0 };
+
+          if (search !== undefined) {
+            const listed = new Set(items.map((item) => item.value));
+            for (const item of previous) {
+              if (item.checked && !listed.has(item.value)) items.push({ value: item.value, count: null, checked: true, kept: true });
+            }
+          } else {
+            const listed = new Set(items.map((item) => item.value));
+            for (const value of selected) {
+              if (!listed.has(value)) items.push({ value, count: null, checked: true, kept: true });
+            }
+          }
+
+          this.listItems[field] = items;
+          this.listMeta[field] = {
+            totalDistinct: data.totalDistinct || 0,
+            hasMore: Boolean(data.hasMore),
+            serverSearch: Boolean(data.serverSearch),
+            // Once a list came back cut, every search of it goes to the server, also after a search narrows it down.
+            remote: Boolean(data.serverSearch) && (Boolean(data.hasMore) || Boolean(this.listMeta[field]?.remote && search !== undefined)),
+            search: search || ''
+          };
         } catch (error) {
           console.error('[netgrid] value list failed:', error);
           this.listItems[field] = [];
         }
       },
 
+      // What the server was last asked to search for in this list ('' when nothing).
+      listServerSearch(field) {
+        return this.listRequested[field] || '';
+      },
+
+      // A value kept in the list only because it is ticked has no count; neither has a list that looked at a sample.
+      hasCount(item) {
+        return item.count !== null && item.count !== undefined;
+      },
+
+      // Typing in the list's search box. A whole list is filtered here; one the server cut is searched there, a moment
+      // after the user stops typing.
+      onListSearch(field) {
+        if (!this.listMeta[field]?.remote) return;
+        clearTimeout(listTimers.get(this.id));
+        listTimers.set(this.id, setTimeout(() => {
+          if (this.editing !== field) return;
+          const search = this.listSearch.trim();
+          this.listRequested[field] = search;
+          this.loadListValues(field, search);
+        }, 250));
+      },
+
       visibleListItems(field) {
         const items = this.listItems[field] || [];
         const needle = this.listSearch.trim().toLowerCase();
-        return needle
-          ? items.filter((item) => item.value.toLowerCase().includes(needle))
-          : items;
+        // A list searched on the server already holds the matches (plus the ticked values kept from before).
+        if (!needle || this.listMeta[field]?.remote) return items;
+        return items.filter((item) => item.value.toLowerCase().includes(needle));
       },
 
       listAllSelected(field) {
@@ -2065,13 +2242,18 @@
 
       listTruncated(field) {
         const meta = this.listMeta[field];
-        return Boolean(meta && (this.listItems[field] || []).length < meta.totalDistinct);
+        if (!meta) return false;
+        return meta.serverSearch ? meta.hasMore : (this.listItems[field] || []).filter((item) => !item.kept).length < meta.totalDistinct;
       },
 
       listTruncatedLabel(field) {
         const meta = this.listMeta[field];
         if (!meta) return '';
-        return L('filter.values.truncated', { shown: this.listItems[field]?.length ?? 0, total: meta.totalDistinct });
+        const shown = (this.listItems[field] || []).filter((item) => !item.kept).length;
+        // A list built in the database stops at its limit without counting what is left.
+        return meta.serverSearch
+          ? L('filter.values.more', { shown })
+          : L('filter.values.truncated', { shown, total: meta.totalDistinct });
       },
 
       // The popover lives inside the card, whose overflow (horizontal scroll / virtual body)
@@ -2169,7 +2351,12 @@
           return;
         }
 
-        const value = this.editingValue.trim();
+        // A range needs at least one of its ends; "from..to" travels as one value.
+        const from = this.editingFrom.trim();
+        const to = this.editingTo.trim();
+        const value = this.editingOp === 'between'
+          ? (from || to ? `${from}${RANGE}${to}` : '')
+          : this.editingValue.trim();
 
         if (isEmptyOp(this.editingOp) || value !== '') {
           this.filters[field] = { op: this.editingOp, value };
@@ -2201,9 +2388,25 @@
       },
 
       async go(delta) {
+        if (this.isKeyset()) {
+          // Keyset paging: the next and the previous page are reached with the cursors of the page on screen.
+          const cursor = delta > 0 ? this.meta.keyset.next : this.meta.keyset.prev;
+          if (!cursor || (delta > 0 ? !this.meta.keyset.hasNext : !this.meta.keyset.hasPrev)) return;
+          this.cursor = cursor;
+          await this.refresh();
+          return;
+        }
+
         const next = this.page + delta;
         if (next < 1 || next > this.totalPages) return;
         this.page = next;
+        await this.refresh();
+      },
+
+      // Back to the first page. With keyset paging that is the only page reachable without walking.
+      async goFirst() {
+        this.cursor = '';
+        this.page = 1;
         await this.refresh();
       },
 
@@ -2307,6 +2510,8 @@
       // Alpine calls it when the component's tree is removed (an htmx swap through alpine-compat, a page change).
       destroy() {
         this.listeners?.abort();
+        clearTimeout(listTimers.get(this.id));
+        listTimers.delete(this.id);
       },
 
       toggleTheme() {

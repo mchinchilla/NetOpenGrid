@@ -491,16 +491,41 @@ public sealed class GridHtmlRenderer<TItem>
         GridAggregates? totals = null,
         IReadOnlySet<string>? hiddenFields = null,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? filterLabels = null,
-        IReadOnlyList<string>? invalidFilters = null)
+        IReadOnlyList<string>? invalidFilters = null) =>
+        RenderFragmentAsync(
+            initialResult,
+            new GridRenderOptions<TItem>
+            {
+                ColumnOrder = columnOrder,
+                Totals = totals,
+                HiddenFields = hiddenFields,
+                FilterLabels = filterLabels,
+                InvalidFilters = invalidFilters
+            },
+            cancellationToken);
+
+    /// <summary>
+    /// The grid as a fragment, with everything a render may vary gathered in
+    /// <paramref name="render"/>; among it the prefix of the data endpoints this grid's client must
+    /// call (<see cref="GridRenderOptions{TItem}.RoutePrefix"/>), which differs per request when the
+    /// grid is mounted under a route with parameters.
+    /// </summary>
+    public ValueTask<string> RenderFragmentAsync(
+        GridExecutionResult<TItem> initialResult,
+        GridRenderOptions<TItem> render,
+        CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(initialResult);
+        ArgumentNullException.ThrowIfNull(render);
         cancellationToken.ThrowIfCancellationRequested();
 
+        var prefix = string.IsNullOrEmpty(render.RoutePrefix) ? _assetOptions.RoutePrefix : render.RoutePrefix;
         var sb = _stringBuilderPool.Get();
         try
         {
             using var writer = new StringWriter(sb);
-            AppendGridRoot(writer, initialResult, ResolveColumns(columnOrder), totals, hiddenFields);
-            AppendStateScript(writer, initialResult.Page, filterLabels, invalidFilters);
+            AppendGridRoot(writer, initialResult, ResolveColumns(render.ColumnOrder), render.Totals, render.HiddenFields, prefix);
+            AppendStateScript(writer, initialResult.Page, render.FilterLabels, render.InvalidFilters, prefix);
             return ValueTask.FromResult(sb.ToString());
         }
         finally
@@ -513,7 +538,7 @@ public sealed class GridHtmlRenderer<TItem>
     /// Renderiza el documento HTML completo del grid (shell): cabecera, toolbar, tabla con la
     /// primera pagina ya pintada y los scripts embebidos que activan HTMX y Alpine.
     ///
-    /// <para>El cuerpo lo produce <see cref="RenderFragmentAsync"/>; el shell solo le pone
+    /// <para>El cuerpo lo produce <c>RenderFragmentAsync</c>; el shell solo le pone
     /// alrededor el documento y el cromo. Asi las dos salidas no pueden divergir.</para>
     /// </summary>
     /// <param name="initialResult">Resultado de la consulta inicial que se pinta en el primer render.</param>
@@ -551,9 +576,28 @@ public sealed class GridHtmlRenderer<TItem>
         GridAggregates? totals = null,
         IReadOnlySet<string>? hiddenFields = null,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? filterLabels = null,
-        IReadOnlyList<string>? invalidFilters = null)
+        IReadOnlyList<string>? invalidFilters = null) =>
+        await RenderShellAsync(
+            initialResult,
+            new GridRenderOptions<TItem>
+            {
+                ColumnOrder = columnOrder,
+                Totals = totals,
+                HiddenFields = hiddenFields,
+                FilterLabels = filterLabels,
+                InvalidFilters = invalidFilters
+            },
+            embedded,
+            cancellationToken);
+
+    /// <summary>The grid's own document (shell), with the render's variable parts in <paramref name="render"/>.</summary>
+    public async ValueTask<string> RenderShellAsync(
+        GridExecutionResult<TItem> initialResult,
+        GridRenderOptions<TItem> render,
+        bool embedded = false,
+        CancellationToken cancellationToken = default)
     {
-        var fragment = await RenderFragmentAsync(initialResult, columnOrder, cancellationToken, totals, hiddenFields, filterLabels, invalidFilters);
+        var fragment = await RenderFragmentAsync(initialResult, render, cancellationToken);
 
         var sb = _stringBuilderPool.Get();
         try
@@ -676,7 +720,7 @@ public sealed class GridHtmlRenderer<TItem>
         w.Write("</nav></div></header>");
     }
 
-    private void AppendGridRoot(TextWriter w, GridExecutionResult<TItem> initialResult, IReadOnlyList<GridColumn<TItem>> columns, GridAggregates? totals, IReadOnlySet<string>? hiddenFields)
+    private void AppendGridRoot(TextWriter w, GridExecutionResult<TItem> initialResult, IReadOnlyList<GridColumn<TItem>> columns, GridAggregates? totals, IReadOnlySet<string>? hiddenFields, string routePrefix)
     {
         w.Write("<div id=\"");
         AppendEncoded(w, _options.Id);
@@ -700,7 +744,7 @@ public sealed class GridHtmlRenderer<TItem>
 
         if (_options.EnableRowSelection && _options.RowKey is not null)
         {
-            AppendSelectionBar(w);
+            AppendSelectionBar(w, routePrefix);
         }
 
         w.Write("</div>");
@@ -742,23 +786,27 @@ public sealed class GridHtmlRenderer<TItem>
         w.Write("\" class=\"input-base pl-9\">");
         w.Write("</div>");
 
-        w.Write("<select aria-label=\"");
-        w.Write(L("group.aria"));
-        w.Write("\" @change=\"pickGroupBy($event)\" class=\"input-base !w-auto py-2 text-sm\">");
-        w.Write("<option value=\"\">");
-        w.Write(L("group.placeholder"));
-        w.Write("</option>");
-
-        foreach (var column in _visibleColumns)
+        // A grid with keyset paging does not group (a group is a count over the whole table).
+        if (_options.Keyset is null)
         {
-            w.Write("<option value=\"");
-            AppendEncoded(w, column.Field);
-            w.Write("\">");
-            AppendEncoded(w, T(column.Label));
+            w.Write("<select aria-label=\"");
+            w.Write(L("group.aria"));
+            w.Write("\" @change=\"pickGroupBy($event)\" class=\"input-base !w-auto py-2 text-sm\">");
+            w.Write("<option value=\"\">");
+            w.Write(L("group.placeholder"));
             w.Write("</option>");
-        }
 
-        w.Write("</select>");
+            foreach (var column in _visibleColumns)
+            {
+                w.Write("<option value=\"");
+                AppendEncoded(w, column.Field);
+                w.Write("\">");
+                AppendEncoded(w, T(column.Label));
+                w.Write("</option>");
+            }
+
+            w.Write("</select>");
+        }
 
         if (_options.EnableSavedViews || _options.Views.Count > 0)
         {
@@ -1252,7 +1300,7 @@ public sealed class GridHtmlRenderer<TItem>
         w.Write("\" class=\"fixed z-30 w-64 space-y-3 rounded-xl border border-neutral-200 bg-white p-3 text-left shadow-xl dark:border-neutral-700 dark:bg-neutral-900\">");
         w.Write("<div class=\"text-xs font-semibold tracking-wide text-neutral-500 uppercase\" x-text=\"editingLabel\"></div>");
 
-        if (IsListMode(column))
+        if (column.UsesValueList)
         {
             AppendValueListBody(w, column);
         }
@@ -1271,12 +1319,12 @@ public sealed class GridHtmlRenderer<TItem>
         w.Write("</div></div>");
     }
 
-    private static bool IsListMode(GridColumn<TItem> column) =>
-        column.DataType is ColumnDataType.Text or ColumnDataType.Enum or ColumnDataType.Boolean;
-
     private void AppendValueListBody(TextWriter w, GridColumn<TItem> column)
     {
-        w.Write("<input type=\"search\" x-model=\"listSearch\" placeholder=\"");
+        // @input: a list the server cut at its limit is searched there (netopengrid.js, onListSearch).
+        w.Write("<input type=\"search\" x-model=\"listSearch\" @input=\"onListSearch(");
+        AppendJsQuoted(w, column.Field);
+        w.Write(")\" placeholder=\"");
         w.Write(L("filter.values.search"));
         w.Write("\" class=\"input-base\">");
 
@@ -1303,7 +1351,7 @@ public sealed class GridHtmlRenderer<TItem>
         w.Write("<label class=\"flex cursor-pointer items-center gap-2 py-0.5 text-sm\">");
         w.Write("<input type=\"checkbox\" class=\"h-4 w-4 accent-brand-600\" :checked=\"item.checked\" @change=\"item.checked = !item.checked\">");
         w.Write("<span class=\"flex-1 truncate\" x-text=\"item.value\"></span>");
-        w.Write("<span class=\"text-xs tabular-nums text-neutral-400\" x-text=\"item.count\"></span>");
+        w.Write("<span class=\"text-xs tabular-nums text-neutral-400\" x-show=\"hasCount(item)\" x-text=\"item.count\"></span>");
         w.Write("</label></template>");
         w.Write("<div x-show=\"listTruncated(");
         AppendJsQuoted(w, column.Field);
@@ -1332,18 +1380,65 @@ public sealed class GridHtmlRenderer<TItem>
         }
 
         w.Write("</select>");
-        w.Write("<input type=\"text\" x-show=\"!isEmptyOp(editingOp)\" x-model=\"editingValue\" @keydown.enter.prevent=\"applyFilter()\" placeholder=\"");
+
+        if (!column.AllowedOps.HasFlag(FilterOpSet.Between))
+        {
+            w.Write("<input type=\"text\" x-show=\"!isEmptyOp(editingOp)\" x-model=\"editingValue\" @keydown.enter.prevent=\"applyFilter()\" placeholder=\"");
+            w.Write(L("filter.value.placeholder"));
+            w.Write("\" class=\"input-base\">");
+            return;
+        }
+
+        w.Write("<input type=\"text\" x-show=\"isSingleValueOp(editingOp)\" x-model=\"editingValue\" @keydown.enter.prevent=\"applyFilter()\" placeholder=\"");
         w.Write(L("filter.value.placeholder"));
+        w.Write("\" class=\"input-base\">");
+
+        // "between": two ends, either one optional. A date column gets the browser's date picker,
+        // whose value (yyyy-MM-dd) is the plain date the server reads as a whole day.
+        var inputType = column.DataType == ColumnDataType.Date ? "date" : "text";
+        w.Write("<div x-show=\"isRangeOp(editingOp)\" class=\"space-y-3\">");
+        AppendRangeInput(w, inputType, "editingFrom", L("filter.range.from"));
+        AppendRangeInput(w, inputType, "editingTo", L("filter.range.to"));
+        w.Write("</div>");
+    }
+
+    private static void AppendRangeInput(TextWriter w, string inputType, string model, string label)
+    {
+        w.Write("<input type=\"");
+        w.Write(inputType);
+        w.Write("\" x-model=\"");
+        w.Write(model);
+        w.Write("\" @keydown.enter.prevent=\"applyFilter()\" placeholder=\"");
+        w.Write(label);
+        w.Write("\" aria-label=\"");
+        w.Write(label);
         w.Write("\" class=\"input-base\">");
     }
 
-    private void AppendPager(TextWriter w)
+    /// <summary>
+    /// Pager of a grid with keyset paging: page size, first, previous and next. There are no page
+    /// numbers and no last page, because nothing counts the rows.
+    /// </summary>
+    private void AppendKeysetPager(TextWriter w)
     {
-        w.Write(_options.VirtualScroll is null
-            ? "<div class=\"flex items-center justify-between text-sm\">"
-            : "<div class=\"flex items-center justify-between text-sm\" x-show=\"!isVirtual()\">");
+        w.Write("<div class=\"flex items-center justify-between text-sm\" data-netgrid-pager=\"keyset\">");
         w.Write("<span class=\"text-neutral-500 dark:text-neutral-400\" x-text=\"rangeLabel\"></span>");
         w.Write("<div class=\"flex items-center gap-2\">");
+        AppendPageSizeSelect(w);
+        w.Write("<button type=\"button\" class=\"btn-ghost\" :disabled=\"!hasPrevPage\" @click=\"goFirst()\">");
+        w.Write(L("pager.first"));
+        w.Write("</button>");
+        w.Write("<button type=\"button\" class=\"btn-ghost\" :disabled=\"!hasPrevPage\" @click=\"go(-1)\">");
+        w.Write(L("pager.prev"));
+        w.Write("</button>");
+        w.Write("<button type=\"button\" class=\"btn-ghost\" :disabled=\"!hasNextPage\" @click=\"go(1)\">");
+        w.Write(L("pager.next"));
+        w.Write("</button>");
+        w.Write("</div></div>");
+    }
+
+    private void AppendPageSizeSelect(TextWriter w)
+    {
         w.Write("<select x-model.number=\"pageSize\" @change=\"onPageSize()\" aria-label=\"");
         w.Write(L("pager.rowsPerPage"));
         w.Write("\" class=\"input-base !w-auto py-1.5\">");
@@ -1358,6 +1453,22 @@ public sealed class GridHtmlRenderer<TItem>
         }
 
         w.Write("</select>");
+    }
+
+    private void AppendPager(TextWriter w)
+    {
+        if (_options.Keyset is not null)
+        {
+            AppendKeysetPager(w);
+            return;
+        }
+
+        w.Write(_options.VirtualScroll is null
+            ? "<div class=\"flex items-center justify-between text-sm\">"
+            : "<div class=\"flex items-center justify-between text-sm\" x-show=\"!isVirtual()\">");
+        w.Write("<span class=\"text-neutral-500 dark:text-neutral-400\" x-text=\"rangeLabel\"></span>");
+        w.Write("<div class=\"flex items-center gap-2\">");
+        AppendPageSizeSelect(w);
         w.Write("<button type=\"button\" class=\"btn-ghost\" :disabled=\"page <= 1\" @click=\"go(-1)\">");
         w.Write(L("pager.prev"));
         w.Write("</button>");
@@ -1368,7 +1479,7 @@ public sealed class GridHtmlRenderer<TItem>
         w.Write("</div></div>");
     }
 
-    private void AppendSelectionBar(TextWriter w)
+    private void AppendSelectionBar(TextWriter w, string routePrefix)
     {
         w.Write("<div x-show=\"selected.length > 0\" x-cloak x-transition ");
         w.Write("class=\"fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-4 rounded-full bg-neutral-900 px-5 py-2.5 text-white shadow-lg dark:bg-white dark:text-neutral-900\">");
@@ -1410,7 +1521,7 @@ public sealed class GridHtmlRenderer<TItem>
 
         // hx-boost="false": in a boosted host htmx would post this through ajax and swap the page instead of downloading.
         w.Write("<form method=\"post\" hx-boost=\"false\" :action=\"");
-        AppendJsQuoted(w, _assetOptions.RoutePrefix);
+        AppendJsQuoted(w, routePrefix);
         w.Write(" + '/' + id + '/export'\" class=\"contents\">");
         w.Write("<input type=\"hidden\" name=\"ids\" :value=\"selected.join(',')\">");
         w.Write("<button type=\"submit\" class=\"btn-primary-sm\" :disabled=\"bulkBusy\">");
@@ -1732,7 +1843,8 @@ public sealed class GridHtmlRenderer<TItem>
         TextWriter w,
         PageResult<TItem> page,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? filterLabels,
-        IReadOnlyList<string>? invalidFilters)
+        IReadOnlyList<string>? invalidFilters,
+        string routePrefix)
     {
         w.Write("<template data-netgrid-state=\"");
         w.Write(Encoder.Encode(_options.Id));
@@ -1750,6 +1862,28 @@ public sealed class GridHtmlRenderer<TItem>
         if (page.TotalCountIsCapped)
         {
             w.Write(",\"capped\":true");
+        }
+
+        // Keyset paging: what the pager needs instead of page numbers. Cursors are base64url text.
+        if (_options.Keyset is not null)
+        {
+            var keyset = page.Keyset;
+            w.Write(",\"keyset\":{\"hasPrev\":");
+            w.Write(keyset?.HasPrevious == true ? "true" : "false");
+            w.Write(",\"hasNext\":");
+            w.Write(keyset?.HasNext == true ? "true" : "false");
+            w.Write(",\"prev\":");
+            AppendJsonString(w, keyset?.PreviousCursor ?? string.Empty);
+            w.Write(",\"next\":");
+            AppendJsonString(w, keyset?.NextCursor ?? string.Empty);
+            w.Write(",\"count\":\"");
+            w.Write(keyset?.CountKind switch
+            {
+                GridKeysetCount.Exact => "exact",
+                GridKeysetCount.Bounded => "bounded",
+                _ => "unknown"
+            });
+            w.Write("\"}");
         }
 
         // Labels for the values of the filters this first paint already has (a link, a saved view).
@@ -1827,7 +1961,7 @@ public sealed class GridHtmlRenderer<TItem>
             w.Write(",\"flipX\":\"");
             w.Write(IsFirstFilterable(_visibleColumns[i]) ? "left" : "right");
             w.Write("\",\"mode\":\"");
-            w.Write(_visibleColumns[i].IsFilterable && IsListMode(_visibleColumns[i]) ? "list" : "op");
+            w.Write(_visibleColumns[i].IsFilterable && _visibleColumns[i].UsesValueList ? "list" : "op");
             w.Write("\",\"pin\":");
             w.Write(_visibleColumns[i].IsPinned ? "\"left\"" : _visibleColumns[i].IsPinnedRight ? "\"right\"" : "false");
             w.Write('}');
@@ -1839,7 +1973,7 @@ public sealed class GridHtmlRenderer<TItem>
         // The client (netopengrid.js) builds its fetch/navigation URLs from the server's actual
         // data-endpoint prefix instead of a hardcoded "/netgrid" literal.
         w.Write(",\"prefix\":");
-        AppendJsonString(w, _assetOptions.RoutePrefix);
+        AppendJsonString(w, routePrefix);
         w.Write("}</template>");
     }
 

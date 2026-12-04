@@ -15,6 +15,16 @@ public sealed record GridQuery(
 
     public IReadOnlyList<string> Expanded => ExpandedGroups ?? [];
 
+    /// <summary>
+    /// Keyset paging only: the opaque cursor the browser sent back (<c>cursor=</c>), exactly as it
+    /// arrived. Null asks for the first page. The data source validates it; one it cannot use
+    /// (tampered, cut, made for another sort) is treated as no cursor at all.
+    /// </summary>
+    public string? Cursor { get; init; }
+
+    /// <summary>The request's services and the grid's context parameters. Never null.</summary>
+    public GridRequestContext Context { get; init; } = GridRequestContext.Empty;
+
     public static GridQuery Empty { get; } = new(
         new PageRequest(PageRequest.FirstPage, PageRequest.DefaultPageSize),
         [],

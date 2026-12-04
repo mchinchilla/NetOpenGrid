@@ -26,6 +26,13 @@ public sealed class GridRuntime<TItem> : IGridRuntime
     private readonly NetOpenGridLocalizationOptions _locale;
     private readonly ILogger? _logger;
     private readonly GridColumn<TItem>[] _labelColumns;
+    private readonly NetOpenGridAssetOptions _assetOptions;
+    private readonly IGridKeysetSource<TItem>? _keysetSource;
+
+    /// <summary>Rows handed to the export writers at a time when the source streams.</summary>
+    private const int StreamBatchSize = 512;
+
+    private const int MaxValueSearchLength = 100;
 
     public GridRuntime(
         GridOptions<TItem> options,
@@ -51,6 +58,15 @@ public sealed class GridRuntime<TItem> : IGridRuntime
         _dataSource = dataSource;
         _locale = localizationOptions;
         _logger = logger;
+        _assetOptions = assetOptions;
+
+        if (options.Keyset is not null)
+        {
+            _keysetSource = dataSource as IGridKeysetSource<TItem>
+                ?? throw new GridConfigurationException(
+                    $"Grid '{options.Id}' uses keyset paging (WithKeysetPaging), which its data source ({dataSource.GetType().Name}) cannot do. " +
+                    "Use EFCoreGridDataSource, or a source that implements IGridKeysetSource<T>.");
+        }
         _labelColumns = options.Columns.Where(static c => c.FilterValueLabels is not null).ToArray();
         _renderer = new Rendering.GridHtmlRenderer<TItem>(options, assetOptions, localizationOptions);
     }
@@ -58,6 +74,144 @@ public sealed class GridRuntime<TItem> : IGridRuntime
     public string Id => _options.Id;
 
     public GridExportFormats ExportFormats => _options.ExportFormats;
+
+    public IReadOnlyList<string> ContextParameters => _options.ContextParameters;
+
+    /// <summary>
+    /// The request as a query, with what the data source may need besides it: the request's
+    /// services and the grid's context parameters (<see cref="GridQuery.Context"/>).
+    /// </summary>
+    private GridQueryNormalization Parse(GridRequestValues values)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        var normalization = GridRequestParser.Parse(values, _options);
+        return normalization with { Query = normalization.Query with { Context = BuildContext(values) } };
+    }
+
+    /// <summary>
+    /// Only the parameters the grid declares, taken from <see cref="GridRequestValues.Context"/>:
+    /// route values and values the host set in code. Nothing here is read from the query string.
+    /// </summary>
+    private GridRequestContext BuildContext(GridRequestValues values)
+    {
+        var declared = _options.ContextParameters;
+        if (declared.Count == 0)
+        {
+            return values.Services is null ? GridRequestContext.Empty : new GridRequestContext(values.Services, null);
+        }
+
+        var parameters = new Dictionary<string, string>(declared.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var name in declared)
+        {
+            if (!values.Context.TryGetValue(name, out var value) || string.IsNullOrEmpty(value))
+            {
+                throw new GridConfigurationException(
+                    $"Grid '{_options.Id}' needs the context parameter '{name}' and the request has no such route value. " +
+                    $"Mount the grid under a route that has it (app.MapGroup(\"/x/{{{name}}}\").MapNetOpenGrid(...)) and render it with HttpRequest.ToGridRequestValues(), " +
+                    $"or set it in code with GridRequestValues.WithContext(\"{name}\", value).");
+            }
+
+            parameters[name] = value;
+        }
+
+        return new GridRequestContext(values.Services, parameters);
+    }
+
+    /// <summary>
+    /// The prefix of the data endpoints this render publishes to the client (<c>/c/acme/grids</c>).
+    /// <list type="number">
+    /// <item>The one the values state outright (<see cref="GridRequestValues.RoutePrefix"/>).</item>
+    /// <item>A mount with route parameters, or made on a route group, whose parameters all have a
+    /// value in <see cref="GridRequestValues.Context"/> and which has every context parameter of this
+    /// grid in its route. With several, the one with most parameters; then the first mapped.</item>
+    /// <item>The prefix of a plain <c>app.MapNetOpenGrid()</c>, as before.</item>
+    /// </list>
+    /// </summary>
+    private string ResolveRoutePrefix(GridRequestValues values)
+    {
+        if (values.RoutePrefix is { } stated)
+        {
+            return stated;
+        }
+
+        var mounts = Endpoints.GridMountTable.For(values.Services);
+        var declared = _options.ContextParameters;
+
+        // Among the mounts this request can use (they carry every parameter the grid declares, and
+        // the request has a value for each of theirs): the one closest to the page being rendered,
+        // then the one with more parameters, then the one the options name (as in 1.6).
+        string? best = null;
+        var bestRank = (Shared: -1, Parameters: -1, Named: false);
+
+        foreach (var mount in mounts)
+        {
+            if (!declared.All(mount.Provides) || !mount.TryResolve(values.Context, out var prefix))
+            {
+                continue;
+            }
+
+            var named = !mount.IsDiscovered && string.Equals(prefix, _assetOptions.RoutePrefix, StringComparison.OrdinalIgnoreCase);
+            if (!mount.IsDiscovered && !named && values.RequestPath is null)
+            {
+                // Outside a request nothing tells two plain mounts apart: the options' one stands.
+                continue;
+            }
+
+            var rank = (Shared: SharedSegments(prefix, values.RequestPath), Parameters: mount.Parameters.Count, Named: named);
+            if (rank.CompareTo(bestRank) > 0)
+            {
+                best = prefix;
+                bestRank = rank;
+            }
+        }
+
+        if (best is not null)
+        {
+            return best;
+        }
+
+        if (declared.Count > 0 && mounts.Count > 0)
+        {
+            throw new GridConfigurationException(
+                $"Grid '{_options.Id}' declares context parameters ({string.Join(", ", declared)}) and no MapNetOpenGrid mount has them all in its route, " +
+                "so its data requests could not carry them. Mount it under a route with those parameters, for example " +
+                $"app.MapGroup(\"/x/{{{declared[0]}}}\").MapNetOpenGrid(o => o.Prefix = \"/grids\"), or state the prefix with GridRequestValues.WithRoutePrefix(...).");
+        }
+
+        return _assetOptions.RoutePrefix;
+    }
+
+    /// <summary>How many leading path segments a mount's prefix and the request's path have in common.</summary>
+    private static int SharedSegments(string prefix, string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return 0;
+        }
+
+        var a = prefix.AsSpan().Trim('/');
+        var b = path.AsSpan().Trim('/');
+        var shared = 0;
+
+        while (!a.IsEmpty && !b.IsEmpty)
+        {
+            var endA = a.IndexOf('/');
+            var endB = b.IndexOf('/');
+            var segmentA = endA < 0 ? a : a[..endA];
+            var segmentB = endB < 0 ? b : b[..endB];
+
+            if (!Uri.UnescapeDataString(segmentA.ToString()).AsSpan().Equals(segmentB, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            shared++;
+            a = endA < 0 ? [] : a[(endA + 1)..];
+            b = endB < 0 ? [] : b[(endB + 1)..];
+        }
+
+        return shared;
+    }
 
     /// <summary>
     /// Virtual scroll sizes its scroller (and the footer totals row) from the exact total, so a
@@ -68,7 +222,7 @@ public sealed class GridRuntime<TItem> : IGridRuntime
 
     public async ValueTask<GridRowsResponse> RenderRowsAsync(GridRequestValues values, CancellationToken cancellationToken = default)
     {
-        var normalization = GridRequestParser.Parse(values, _options);
+        var normalization = Parse(values);
         var columnOrder = ResolveColumnOrder(values);
         var hidden = ResolveHiddenFields(values);
 
@@ -105,7 +259,8 @@ public sealed class GridRuntime<TItem> : IGridRuntime
             result.Page.TotalCountIsCapped)
         {
             FilterLabels = await ResolveRequestLabelsAsync(normalization.Query, values, cancellationToken),
-            InvalidFilters = InvalidFields(normalization)
+            InvalidFilters = InvalidFields(normalization),
+            Keyset = result.Page.Keyset
         };
     }
 
@@ -116,13 +271,29 @@ public sealed class GridRuntime<TItem> : IGridRuntime
     /// totals and an export of the whole set pass for the filtered ones. The chip of that filter
     /// is marked, and removing it brings the rest of the view back.
     /// </summary>
-    private async ValueTask<GridExecutionResult<TItem>> LoadPageAsync(GridQueryNormalization normalization, CancellationToken cancellationToken) =>
-        normalization.InvalidFilters.Count > 0
-            ? EmptyResult(normalization.Query)
-            : await new GridQueryEngine<TItem>(_dataSource).ExecuteAsync(PageLoadQuery(normalization.Query), cancellationToken);
+    private async ValueTask<GridExecutionResult<TItem>> LoadPageAsync(GridQueryNormalization normalization, CancellationToken cancellationToken)
+    {
+        if (normalization.InvalidFilters.Count > 0)
+        {
+            return EmptyResult(normalization.Query);
+        }
 
-    private static GridExecutionResult<TItem> EmptyResult(GridQuery query) =>
-        new(query, new PageResult<TItem>([], 0, PageRequest.FirstPage, query.Paging.PageSize));
+        // Keyset paging: the source seeks from the cursor; no page number, no OFFSET, no full count.
+        if (_keysetSource is not null)
+        {
+            return new GridExecutionResult<TItem>(
+                normalization.Query,
+                await _keysetSource.LoadKeysetAsync(normalization.Query, cancellationToken));
+        }
+
+        return await new GridQueryEngine<TItem>(_dataSource).ExecuteAsync(PageLoadQuery(normalization.Query), cancellationToken);
+    }
+
+    private GridExecutionResult<TItem> EmptyResult(GridQuery query) =>
+        new(query, new PageResult<TItem>([], 0, PageRequest.FirstPage, query.Paging.PageSize)
+        {
+            Keyset = _options.Keyset is null ? null : new GridKeysetPage(false, false, null, null, GridKeysetCount.Exact)
+        });
 
     /// <summary>Fields with a filter that matches nothing because its value does not fit the column.</summary>
     private static string[] InvalidFields(GridQueryNormalization normalization) =>
@@ -387,7 +558,8 @@ public sealed class GridRuntime<TItem> : IGridRuntime
 
     /// <summary>Excel-style distinct value counts for one column, under the current query context.</summary>
     public async ValueTask<string> RenderValuesAsync(string field, GridRequestValues values, CancellationToken cancellationToken = default)
-    {        var normalization = GridRequestParser.Parse(values, _options);
+    {
+        var normalization = Parse(values);
 
         if (!_options.TryGetColumn(field, out var column) || !column.IsFilterable)
         {
@@ -408,24 +580,56 @@ public sealed class GridRuntime<TItem> : IGridRuntime
                    _options.FilterValuesLimit.ToString(CultureInfo.InvariantCulture) + "}";
         }
 
-        var counts = await countingSource.GetValuesAsync(column, normalization.Query, cancellationToken);
+        // A source that can search builds the list in the database: grouped, ordered, limited and
+        // narrowed by what the user typed. Any other source returns its whole list, cut here.
+        var searchSource = _dataSource as IGridValueSearchSource<TItem>;
+        var search = searchSource is null ? null : NormalizeValueSearch(values.Get("search"));
+
+        var counts = searchSource is not null
+            ? await searchSource.GetValuesAsync(
+                column,
+                normalization.Query,
+                new GridValueListRequest(search, _options.FilterValuesLimit, _options.FilterValuesScanLimit),
+                cancellationToken)
+            : await countingSource.GetValuesAsync(column, normalization.Query, cancellationToken);
 
         var payload = JsonSerializer.Serialize(new
         {
             field,
             totalDistinct = counts.TotalDistinct,
             limit = _options.FilterValuesLimit,
+            hasMore = counts.HasMore || counts.TotalDistinct > counts.Values.Count,
+            hasCounts = counts.HasCounts,
+            serverSearch = searchSource is not null,
+            search = search ?? string.Empty,
             values = counts.Values
         }, JsonOptions);
 
         return payload;
     }
 
+    private static string? NormalizeValueSearch(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var trimmed = raw.Trim();
+        return trimmed.Length > MaxValueSearchLength ? trimmed[..MaxValueSearchLength] : trimmed;
+    }
+
     /// <summary>
-    /// Server-side export (CSV or xlsx) of the FULL filtered+sorted dataset (all pages), in the
-    /// requested column order and without the hidden columns. Only the first page is loaded here
-    /// (to know the total); the rest is fetched page by page while <see cref="GridExport.WriteToAsync"/>
-    /// streams, so memory stays bounded by <c>MaxPageSize</c> rows.
+    /// Server-side export (CSV or xlsx) of the FULL filtered+sorted dataset, in the requested column
+    /// order and without the hidden columns. It never pages on screen terms: the cursor and the page
+    /// of the request are ignored.
+    /// <para>
+    /// A source that streams (<see cref="IGridStreamingSource{T}"/>, as <c>EFCoreGridDataSource</c>)
+    /// is read as one query while <see cref="GridExport.WriteToAsync"/> writes, a few hundred rows in
+    /// memory at a time; before that a count bounded by the export limit decides whether the export
+    /// is refused. Any other source is read page by page: only the first page is loaded here (to
+    /// know the total) and memory stays bounded by <c>MaxPageSize</c> rows.
+    /// </para>
     /// </summary>
     public async ValueTask<GridExport> CreateExportAsync(
         GridRequestValues values,
@@ -437,7 +641,8 @@ public sealed class GridRuntime<TItem> : IGridRuntime
             throw new ArgumentOutOfRangeException(nameof(format), format, "Pick a single export format.");
         }
 
-        var normalization = GridRequestParser.Parse(values, _options);
+        var normalization = Parse(values);
+        normalization = normalization with { Query = normalization.Query with { Cursor = null } };
         var hidden = ResolveHiddenFields(values);
         IReadOnlyList<GridColumn<TItem>> columns = (ResolveColumnOrder(values)
             ?? _options.DisplayColumns)
@@ -449,6 +654,84 @@ public sealed class GridRuntime<TItem> : IGridRuntime
         var maxRows = format == GridExportFormats.Xlsx
             ? Math.Min(_options.MaxExportRows, Export.GridXlsxWriter.MaxDataRows)
             : _options.MaxExportRows;
+
+        GridExport Build(int totalCount, bool capped, Func<CancellationToken, IAsyncEnumerable<IReadOnlyList<TItem>>> pages)
+        {
+            if (format == GridExportFormats.Xlsx)
+            {
+                return new GridExport(
+                    $"{_options.Id}.xlsx",
+                    Export.GridXlsxWriter.ContentType,
+                    totalCount,
+                    maxRows,
+                    (output, token) => Export.GridXlsxWriter.WriteAsync(output, _locale.Text(_options.Title), columns, pages(token), token, _locale.Text))
+                {
+                    TotalCountIsCapped = capped
+                };
+            }
+
+            async Task WriteCsvAsync(Stream output, CancellationToken token)
+            {
+                await using var writer = new StreamWriter(output, Export.GridCsvExporter.Encoding, bufferSize: 16 * 1024, leaveOpen: true);
+                var buffer = new StringWriter(CultureInfo.InvariantCulture);
+
+                Export.GridCsvExporter.WriteHeader(buffer, columns, _locale.Text);
+                await foreach (var items in pages(token))
+                {
+                    Export.GridCsvExporter.WriteRows(buffer, columns, items);
+                    await writer.WriteAsync(buffer.GetStringBuilder(), token);
+                    buffer.GetStringBuilder().Clear();
+                }
+
+                await writer.WriteAsync(buffer.GetStringBuilder(), token);   // header only, when nothing matched
+                await writer.FlushAsync(token);
+            }
+
+            return new GridExport($"{_options.Id}.csv", "text/csv; charset=utf-8", totalCount, maxRows, WriteCsvAsync)
+            {
+                TotalCountIsCapped = capped
+            };
+        }
+
+        if (_dataSource is IGridStreamingSource<TItem> streaming)
+        {
+            // An invalid filter matches nothing: the export is the header row alone.
+            var nothing = normalization.InvalidFilters.Count > 0;
+            var counted = nothing ? 0 : await streaming.CountUpToAsync(normalization.Query, maxRows, cancellationToken);
+
+            async IAsyncEnumerable<IReadOnlyList<TItem>> Batches([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token = default)
+            {
+                if (nothing)
+                {
+                    yield break;
+                }
+
+                var batch = new List<TItem>(StreamBatchSize);
+                var written = 0;
+
+                await foreach (var row in streaming.StreamAsync(normalization.Query, token).WithCancellation(token))
+                {
+                    batch.Add(row);
+                    if (++written >= maxRows)
+                    {
+                        break;
+                    }
+
+                    if (batch.Count == StreamBatchSize)
+                    {
+                        yield return batch;
+                        batch = new List<TItem>(StreamBatchSize);
+                    }
+                }
+
+                if (batch.Count > 0)
+                {
+                    yield return batch;
+                }
+            }
+
+            return Build(counted, counted > maxRows, Batches);
+        }
 
         GridQuery PageQuery(int page) => normalization.Query with { Paging = new PageRequest(page, pageSize), ExactCount = true };
 
@@ -484,34 +767,7 @@ public sealed class GridRuntime<TItem> : IGridRuntime
             }
         }
 
-        if (format == GridExportFormats.Xlsx)
-        {
-            return new GridExport(
-                $"{_options.Id}.xlsx",
-                Export.GridXlsxWriter.ContentType,
-                first.Page.TotalCount,
-                maxRows,
-                (output, token) => Export.GridXlsxWriter.WriteAsync(output, _locale.Text(_options.Title), columns, Pages(token), token, _locale.Text));
-        }
-
-        async Task WriteCsvAsync(Stream output, CancellationToken token)
-        {
-            await using var writer = new StreamWriter(output, Export.GridCsvExporter.Encoding, bufferSize: 16 * 1024, leaveOpen: true);
-            var buffer = new StringWriter(CultureInfo.InvariantCulture);
-
-            Export.GridCsvExporter.WriteHeader(buffer, columns, _locale.Text);
-            await foreach (var items in Pages(token))
-            {
-                Export.GridCsvExporter.WriteRows(buffer, columns, items);
-                await writer.WriteAsync(buffer.GetStringBuilder(), token);
-                buffer.GetStringBuilder().Clear();
-            }
-
-            await writer.WriteAsync(buffer.GetStringBuilder(), token);   // header only, when nothing matched
-            await writer.FlushAsync(token);
-        }
-
-        return new GridExport($"{_options.Id}.csv", "text/csv; charset=utf-8", first.Page.TotalCount, maxRows, WriteCsvAsync);
+        return Build(first.Page.TotalCount, capped: false, Pages);
     }
 
     [Obsolete("Buffers the whole file in memory. Use CreateExportAsync and stream it instead.")]
@@ -533,22 +789,36 @@ public sealed class GridRuntime<TItem> : IGridRuntime
 
     public async ValueTask<string> RenderShellAsync(GridRequestValues values, CancellationToken cancellationToken = default)
     {
-        var normalization = GridRequestParser.Parse(values, _options);
+        var normalization = Parse(values);
         var result = await LoadPageAsync(normalization, cancellationToken);
         // ?embed=1 lo pone la página anfitriona en el src del iframe; abierto a pelo, el grid
         // sigue trayendo su propio cromo.
         var embedded = values.Get("embed") is "1" or "true";
         var totals = await LoadTotalsAsync(result, cancellationToken);
         var labels = await ResolveRequestLabelsAsync(normalization.Query, values, cancellationToken);
-        return await _renderer.RenderShellAsync(result, ResolveColumnOrder(values), embedded, cancellationToken, totals, ResolveHiddenFields(values), labels, InvalidFields(normalization));
+        return await _renderer.RenderShellAsync(result, RenderOptions(values, totals, labels, normalization), embedded, cancellationToken);
     }
+
+    private Rendering.GridRenderOptions<TItem> RenderOptions(
+        GridRequestValues values,
+        GridAggregates? totals,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> labels,
+        GridQueryNormalization normalization) => new()
+        {
+            ColumnOrder = ResolveColumnOrder(values),
+            Totals = totals,
+            HiddenFields = ResolveHiddenFields(values),
+            FilterLabels = labels,
+            InvalidFilters = InvalidFields(normalization),
+            RoutePrefix = ResolveRoutePrefix(values)
+        };
 
     public async ValueTask<string> RenderFragmentAsync(GridRequestValues values, CancellationToken cancellationToken = default)
     {
-        var normalization = GridRequestParser.Parse(values, _options);
+        var normalization = Parse(values);
         var result = await LoadPageAsync(normalization, cancellationToken);
         var totals = await LoadTotalsAsync(result, cancellationToken);
         var labels = await ResolveRequestLabelsAsync(normalization.Query, values, cancellationToken);
-        return await _renderer.RenderFragmentAsync(result, ResolveColumnOrder(values), cancellationToken, totals, ResolveHiddenFields(values), labels, InvalidFields(normalization));
+        return await _renderer.RenderFragmentAsync(result, RenderOptions(values, totals, labels, normalization), cancellationToken);
     }
 }

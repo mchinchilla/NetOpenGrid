@@ -24,6 +24,19 @@ public enum ColumnAlign
 /// </summary>
 public enum ResponsiveBreakpoint { None = 0, Sm, Md, Lg, Xl }
 
+/// <summary>Which editor a column's filter popover shows.</summary>
+public enum GridFilterEditor
+{
+    /// <summary>By data type: a value checklist for text, enum and boolean columns; operator and value for numbers and dates.</summary>
+    Auto = 0,
+
+    /// <summary>Operator and value (contains, starts with, between…), also on a text column.</summary>
+    Operators,
+
+    /// <summary>Checklist of the column's values, applied as an <c>in</c> filter.</summary>
+    ValueList
+}
+
 public delegate bool GridValueParser<TKey>(string raw, out TKey parsed);
 
 /// <summary>Non-generic value parser (built once per column with TKey known) used by SQL push-down sources.</summary>

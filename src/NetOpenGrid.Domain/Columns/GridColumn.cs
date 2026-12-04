@@ -101,6 +101,27 @@ public sealed class GridColumn<T>
     /// <summary>Excel number format for this column in xlsx exports (e.g. <c>"$"#,##0.00</c>).</summary>
     public string? ExcelFormat { get; init; }
 
+    /// <summary>
+    /// Text of this column in exports (CSV and xlsx) when it differs from the screen, such as a masked
+    /// number. When set, exports write it as text and never the typed <see cref="RawValue"/>, so the
+    /// unmasked value cannot reach the file. Null keeps <see cref="Format"/> / <see cref="RawValue"/>.
+    /// </summary>
+    public Func<T, string?>? ExportFormat { get; init; }
+
+    /// <summary>The cell's text in an export: <see cref="ExportFormat"/> when set, else <see cref="Format"/>.</summary>
+    public string? ExportText(T item) => ExportFormat is { } export ? export(item) : Format(item);
+
+    /// <summary>Editor of the filter popover; <see cref="GridFilterEditor.Auto"/> picks it from <see cref="DataType"/>.</summary>
+    public GridFilterEditor FilterEditor { get; init; } = GridFilterEditor.Auto;
+
+    /// <summary>True when the filter popover is the value checklist.</summary>
+    public bool UsesValueList => FilterEditor switch
+    {
+        GridFilterEditor.ValueList => true,
+        GridFilterEditor.Operators => false,
+        _ => DataType is ColumnDataType.Text or ColumnDataType.Enum or ColumnDataType.Boolean
+    };
+
     /// <summary>Aggregate functions shown in aggregate rows (numeric columns only).</summary>
     public GridAggregate Aggregates { get; init; } = GridAggregate.None;
 

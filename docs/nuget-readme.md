@@ -144,9 +144,9 @@ builder.Services.AddNetOpenGrid().AddGrid<Employee>("employees",
 
 - Define columns with the `AddColumn(e => e.Prop, ...)` expression overloads. A sortable, filterable or
   searchable column that only has a `Func` fails at construction with the offending fields listed.
-- String operators and the quick search translate to `lower(column) LIKE lower(pattern)` (`EF.Functions.Like`, escaped wildcards): case-insensitive on every provider, PostgreSQL included.
-- Filter literals are parsed once with the same invariant parser as the in-memory pipeline and embedded
-  as constants in the expression tree.
+- String operators and the quick search translate to `lower(column) LIKE @pattern ESCAPE '\'` (`EF.Functions.Like`, escaped wildcards): case-insensitive on every provider, PostgreSQL included. `.UseILike()` on the data source uses `column ILIKE @pattern` instead (Npgsql provider).
+- Filter literals are parsed once with the same invariant parser as the in-memory pipeline and reach SQL
+  as parameters, never as text of the statement.
 - The data source opens an `IServiceScope` per request, so a scoped `DbContext` works as-is.
 - SQL does not guarantee stable ties: add a sort on a unique column for deterministic paging.
 
@@ -170,20 +170,74 @@ builder.Services.AddNetOpenGrid().AddGrid(options, (_, o) => new JsonGridDataSou
 
 Missing properties behave like `null` (sort lowest, match `is-empty`).
 
+## Keyset paging (large tables)
+
+Opt-in per grid: declare a total order ending in a unique key and the EF Core source pages without `OFFSET`
+and without counting the table. The pager becomes first / previous / next.
+
+```csharp
+.WithKeysetPaging(k => k
+    .Descending(c => c.StartedAt)
+    .Descending(c => c.Id)             // unique key last (required)
+    .WithCountCap(10_000))             // optional: "1,234 records" or "more than 10,000"
+```
+
+```sql
+WHERE … AND c."StartedAt" <= @p0 AND (c."StartedAt" < @p0 OR (c."StartedAt" = @p0 AND c."Id" < @p1))
+ORDER BY c."StartedAt" DESC, c."Id" DESC LIMIT @p2
+```
+
+- The user may sort by any sortable column: it goes first and the declared keys break the ties.
+- NULLs are placed on purpose: last by default (`ORDER BY col IS NULL, col`), or as the database sorts them with
+  `.NullsSortAs(GridKeysetNulls.Largest)` (PostgreSQL) / `Smallest`.
+- The cursor is opaque and validated (order, filters, number and type of values). An invalid or tampered one is
+  answered with the first page (`200`, `X-Grid-Cursor-Rejected: 1`), never an error, and it can only move the
+  position inside the already filtered query.
+- Changing a filter, the search, the sort or the page size goes back to the first page.
+- Not combined with grouping or virtual scroll.
+
+## Context parameters and mounting under a route
+
+```csharp
+app.MapNetOpenGrid(o => o.Prefix = "/admin/grids");                       // unchanged
+app.MapGroup("/c/{tenant}").MapNetOpenGrid(o => o.Prefix = "/grids")      // /c/{tenant}/grids/{gridId}/rows · /values · /export
+   .RequireAuthorization("Portal");
+
+builder.Services.AddNetOpenGrid().AddGrid<Call>("calls",
+    options => options.WithContextParameters("tenant") /* … */,
+    (_, opts) => EFCoreGridDataSource<Call>.ForRequest(opts, request =>
+    {
+        var tenant = request["tenant"];                                   // from the route, never the query string
+        return request.Services.GetRequiredService<AppDb>().Calls.AsNoTracking().Where(c => c.Tenant == tenant);
+    }));
+```
+
+A fragment rendered with `Request.ToGridRequestValues()` on `/c/acme/…` publishes `/c/acme/grids` as the
+prefix of its data requests. Assets are mapped once, at the root; when the only mount is on a route group,
+also call `app.MapNetOpenGridAssets()`.
+
+
 ## Features
 
 - Pluggable data sources: in-memory, JSON (`JsonElement`) and EF Core with SQL push-down.
 - 11 filter operators with a per-column-type whitelist (text, numeric, date, enum, bool). Compact
   symbols `=` `!=` `>` `>=` `<` `<=` `~` are accepted in the query string.
-- Excel-style filters: distinct-value checklist with counts that ignore the column's own filter.
+- Excel-style filters: distinct-value checklist with counts that ignore the column's own filter. The list is
+  bounded (`WithFilterValuesLimit`) and, with EF Core, searched on the server; `FilterEditor(GridFilterEditor.Operators)`
+  gives a text column contains / starts with / ends with instead.
+- Range filter: `.WithRangeFilter()` adds `between` to a numeric or date column
+  (`filter=startedAt:between:2026-01-01..2026-01-31`, both ends included, either one optional).
+- Keyset paging for large tables (`WithKeysetPaging`) and per-grid context parameters taken from the route
+  (`WithContextParameters`), see above.
 - Global search with debounce, OR across `Searchable` columns.
 - Stable multi-sort (shift-click) with deterministic ties and nulls first.
 - Nested grouping up to 3 levels (`groupby=` + `expand=` in the URL). Groups are paged, not rows. Group
   headers show the column's `.Format(...)` of the value; the raw value stays in the URL. EF Core groups in
   SQL (`GROUP BY` per level, rows only for expanded groups, capped by `.WithMaxGroupRows(n)`).
 - Server-side paging with meta headers: `X-Grid-Total`, `X-Grid-Page`, `X-Grid-Page-Size`, `X-Grid-Page-Count`.
-- Row selection with a floating action bar. CSV export (RFC 4180) of the selection or of the full
-  filtered dataset, honouring the column formatters and the current column order.
+- Row selection with a floating action bar. CSV and xlsx export of the selection or of the full
+  filtered dataset, honouring the column formatters and the current column order; EF Core streams it as one
+  query. `.ExportFormat(...)` gives a column a text for the file other than the screen's (masking).
 - Bulk actions: `AddBulkAction(...)` puts your own buttons in the selection bar and `RowSelectable(...)`
   limits which rows can be picked. A click only raises `netgrid:bulk-action` with the selected keys (also
   through a same-origin `postMessage` when embedded in an iframe); your page does the work.
@@ -206,6 +260,7 @@ Missing properties behave like `null` (sort lowest, match `is-empty`).
 | `groupby` | `department,city` | nested grouping, max 3 levels |
 | `expand` | `department=Design` | expanded group paths, levels joined with a pipe character |
 | `cols` | `email,fullName` | column order; validated, missing fields appended |
+| `cursor` | `eyJkIjoibiIs…` | keyset grids only: the opaque position the previous page returned (`X-Grid-Next-Cursor` / `X-Grid-Prev-Cursor`) |
 
 Endpoints mapped by `MapNetOpenGrid()`: `GET /netgrid/:id` (shell), `/rows` (`<tbody>` fragment),
 `/values?field=...` (distinct values with counts), `/export` (CSV of the current context) and

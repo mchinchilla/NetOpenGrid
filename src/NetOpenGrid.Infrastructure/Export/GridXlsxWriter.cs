@@ -134,7 +134,7 @@ public static class GridXlsxWriter
         var longest = column.Label.Length;
         foreach (var item in sample)
         {
-            var length = column.Format(item)?.Length ?? 0;
+            var length = column.ExportText(item)?.Length ?? 0;
             if (length > longest)
             {
                 longest = length;
@@ -169,6 +169,19 @@ public static class GridXlsxWriter
 
     private static void AppendCell<T>(StringBuilder sb, string reference, GridColumn<T> column, T item, int style)
     {
+        if (column.ExportFormat is not null)
+        {
+            // The column says what the file may show (a masked number, say): that text and nothing
+            // else. The typed value never reaches the sheet, where a cell format could not hide it.
+            var exported = column.ExportText(item);
+            if (!string.IsNullOrEmpty(exported))
+            {
+                AppendInlineString(sb, reference, exported, 0);
+            }
+
+            return;
+        }
+
         var raw = column.RawValue is { } rawValue ? rawValue(item) : null;
 
         switch (raw)

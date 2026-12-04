@@ -36,6 +36,8 @@ No virtual DOM. No reflection on the hot path. No per-request expression compila
 - [Razor view (embedded grid)](#-razor-view-embedded-grid)
 - [Workflows](#-workflows)
 - [EF Core (SQL push-down)](#-ef-core-sql-push-down)
+- [Keyset paging (large tables)](#-keyset-paging-large-tables)
+- [Context parameters and mounting under a route](#-context-parameters-and-mounting-under-a-route)
 - [Excel-style filters (per-value counts)](#-excel-style-filters-per-value-counts)
 - [Filter chips: headers and value labels](#️-filter-chips-headers-of-filter-only-columns-and-value-labels)
 - [Pinned, reorderable, resizable & hideable columns](#-pinned-reorderable-resizable--hideable-columns)
@@ -535,12 +537,147 @@ Important rules:
 | Rule | Detail |
 |---|---|
 | 🧾 **Expression columns** | For push-down, define columns with the `AddColumn(e => e.Prop, …)` overloads. If a sortable/filterable/searchable column only has a `Func`, construction fails with an error listing the offending fields. |
-| 🔤 **Strings via `LIKE`** | `contains/starts-with/ends-with/equals/in` and the quick search translate to `lower(column) LIKE lower(pattern)` with `EF.Functions.Like`: case-insensitive on every provider (PostgreSQL's plain `LIKE` is not), like the in-memory pipeline; wildcards escaped. |
-| 🔢 **Values parsed once** | The filter literal is parsed with the **same** invariant parser as the in-memory pipeline and embedded as a constant in the tree. |
-| 🧵 **Scoped DbContext** | The data source creates an `IServiceScope` per request — a scoped `DbContext` works as-is. |
+| 🔤 **Strings via `LIKE`** | `contains/starts-with/ends-with/equals/in` and the quick search translate to `lower(column) LIKE @pattern ESCAPE '\'` with `EF.Functions.Like`: case-insensitive on every provider (PostgreSQL's plain `LIKE` is not), like the in-memory pipeline. The pattern travels as a parameter, and `%`, `_` and `\` in what the user types are escaped. |
+| 🐘 **`ILIKE` on PostgreSQL** | `.UseILike()` on the data source switches that to `column ILIKE @pattern ESCAPE '\'` (no `lower(...)`, so a trigram index on the column is usable). Npgsql provider only: without it the call fails at configuration time, not on the first search. |
+| 🔢 **Values as parameters** | The filter literal is parsed with the **same** invariant parser as the in-memory pipeline and reaches SQL as a **parameter** (`@p0`), never as text of the statement: the plan is reused across values and the values stay out of SQL logs. `in` is a single array parameter (`= ANY (@p0)` on PostgreSQL). |
+| 🧵 **Scoped DbContext** | The data source creates an `IServiceScope` per request — your scoped `DbContext` works as is. `EFCoreGridDataSource<T>.ForRequest(...)` uses the services **of the request itself** instead and receives the [context parameters](#-context-parameters-and-mounting-under-a-route). |
 | ↩️ **Stable ordering** | SQL does not guarantee stable ties: add a sort on a unique column for deterministic paging. |
 
 ---
+
+## ⏩ Keyset paging (large tables)
+
+With `Skip`/`Take` the database reads and throws away every row before the page, and the total needs a
+`COUNT(*)` of everything filtered: on a table with millions of rows both cost more the further you page.
+**Keyset** (or *seek*) paging continues from the last row of the previous page: every page is a short walk
+of an index, whether it is page 1 or page 4000. It is **opt-in per grid**; grids that do not ask for it
+keep `OFFSET` + count, unchanged.
+
+```csharp
+services.AddNetOpenGrid().AddGrid<Call>("calls",
+    options => options
+        .WithKeysetPaging(k => k
+            .Descending(c => c.StartedAt)      // the grid's default order…
+            .Descending(c => c.Id)             // …ending in a unique key (required)
+            .WithCountCap(10_000))             // optional: "1,234 records" or "more than 10,000"
+        .AddColumn(c => c.StartedAt, c => c.WithRangeFilter())
+        .AddColumn(c => c.Destination, c => c.Searchable().FilterEditor(GridFilterEditor.Operators))
+        .AddColumn(c => c.DurationSeconds),
+    (sp, opts) => new EFCoreGridDataSource<Call>(opts, sp,
+        scoped => scoped.GetRequiredService<AppDb>().Calls.AsNoTracking()));
+```
+
+The SQL of the next page (EF Core + Npgsql; every value is a parameter):
+
+```sql
+SELECT … FROM calls AS c
+WHERE <your base IQueryable> AND <the grid's filters and search>
+  AND c."StartedAt" <= @p0                                             -- the bound the index starts from
+  AND (c."StartedAt" < @p0 OR (c."StartedAt" = @p0 AND c."Id" < @p1))  -- the exact position
+ORDER BY c."StartedAt" DESC, c."Id" DESC
+LIMIT @p2                                                              -- pageSize + 1: tells whether there is more
+```
+
+No `OFFSET` and no `COUNT`. The previous page is the same predicate turned around, read in reverse order.
+
+| Topic | What the grid does |
+|---|---|
+| 🧭 **Pager** | *First*, *previous*, *next* and the page size. There is no "last" and no "go to page N": nothing counts the rows. `page` in the query is ignored. |
+| 🔀 **User sorting** | The user may sort by any sortable column: that column goes first and **the declared keys break the ties**, so the order stays total and the cursor carries the value of each one. Sorting by a declared key does not repeat it. Sortable columns must be an `Expression` of a type a cursor can carry (number, date, `Guid`, text, `bool`, enum); mark the others `Sortable(false)` or the grid fails to build, listing them. Paging while sorted by a column is fast when an index starts with it; if you will not create one, `Sortable(false)`. |
+| ∅ **NULLs** | A nullable key is ordered on purpose, the same way in the `ORDER BY` and in the predicate. By default (`GridKeysetNulls.Explicit`) NULLs **always come last** (`ORDER BY col IS NULL, col`), on any database. With `.NullsSortAs(GridKeysetNulls.Largest)` (PostgreSQL, Oracle) or `Smallest` (SQL Server, SQLite, MySQL) the order is the bare `ORDER BY col` the database gives, which a plain index on the column serves. A column the EF model declares non-nullable gets none of this. |
+| 🔢 **Count** | None by default. `WithCountCap(n)` adds a bounded count per page (`SELECT count(*) FROM (… LIMIT n+1)`): the footer shows the exact total up to `n`, or "more than `n`". |
+| 🎟️ **Cursor** | Opaque (base64url of a small JSON: direction, a signature of the order and of the filters, the value of each key). It goes in the `cursor` query parameter and comes back in `X-Grid-Next-Cursor` / `X-Grid-Prev-Cursor`. It is validated: signature, number of values and the type of each one. A cursor that is invalid, tampered with, or made for another order or other filters is **not an error**: the answer is `200` with the first page and `X-Grid-Cursor-Rejected: 1`. Never a `500`. The same when the signature is good and the database refuses a value (a non-UTC date for a `timestamptz`, a text holding `\0`): the page is read again without the cursor. |
+| 🛡️ **What a forged cursor can do** | Only move the position **inside** the already filtered result: the cursor's predicate is added with `AND` after your base `IQueryable` and the filters, and its values travel as parameters. It cannot skip a filter or the tenant `Where`. |
+| ♻️ **Changing a filter, the search, the sort or the page size** | Goes back to the first page: the client drops the cursor, and if an old one arrives anyway (a saved link) the server rejects it because the signature no longer matches. |
+| 🚫 **What does not combine** | Grouping (`groupby` is ignored and the selector is not shown: a group is a count over the whole table) and virtual scroll (a build-time error). The export does not page: see [Export](#-server-side-export-csv--excel). |
+
+**Index.** For the declared order, the index is the fixed filter of your query followed by the keys, in
+their directions: `CREATE INDEX ON calls (tenant, started_at DESC, id DESC)`. The bound on the first key
+alone (`StartedAt <= @p0`) is redundant for the result and is there for the plan: a database does not use
+an `OR` as an index range (it would walk the index from its start, which costs as much as the `OFFSET`);
+with the bound the scan starts at the cursor. With `GridKeysetNulls.Explicit` and a nullable key the index
+that serves it is an expression index, `((col IS NULL), col)`; on PostgreSQL declare `Largest` and a plain
+index is enough.
+
+When the first key of the order is nullable (the user sorted by a column with NULLs), what follows the
+cursor is **two stretches** of the index: the values past it and then the NULLs, or the NULLs past it and
+then every value. As one query that is `col >= @p OR col IS NULL`, which no index uses as a range (on a
+400,000-row table PostgreSQL filtered 120,000 rows to return 51). The grid reads it as two range queries,
+`col >= @p AND (…)` and then `col IS NULL`, and the second only runs when the first did not fill the page.
+A text column that is required in the EF model falls in the same case in `Explicit` mode: EF folds its
+`IS NULL` to a constant (Npgsql writes it `ORDER BY (SELECT 1), col`, which PostgreSQL discards without
+sorting). With `Largest` / `Smallest` as your database sorts, that constant does not show up. In any
+mode, the page where the values of a text column run out runs the second query even when the column is
+required (the grid does not see the EF model): it returns nothing and happens once per traversal. The
+declared order over non-nullable keys (`StartedAt`, `Id`) is always one query per page.
+
+**Your own sources.** Keyset paging is implemented by the data source: `IGridKeysetSource<T>.LoadKeysetAsync`
+returns a `PageResult<T>` with `Keyset` (`GridKeysetPage`: `HasPrevious`, `HasNext`, the cursors, the kind
+of count). `EFCoreGridDataSource<T>` implements it; a grid with `WithKeysetPaging` over a source that does
+not fails at startup. `GridKeysetPlan<T>` (the total order, reading and writing the cursor) is public for
+anyone implementing it over another engine.
+
+---
+
+## 🏢 Context parameters and mounting under a route
+
+A multi-tenant portal has its screens under `/c/{tenant}/…`, and each request must see that tenant's data
+only. Two pieces:
+
+**1. Mount the endpoints under a route group with parameters.** `MapNetOpenGrid` works on a
+`RouteGroupBuilder` and returns its own builder, for authorization and filters:
+
+```csharp
+app.MapNetOpenGrid(o => o.Prefix = "/admin/grids").RequireAuthorization("Admin");   // the one you had
+
+app.MapGroup("/c/{tenant}")
+   .MapNetOpenGrid(o => o.Prefix = "/grids")           // /c/{tenant}/grids/{gridId}/rows · /values · /export
+   .RequireAuthorization("Portal")
+   .AddEndpointFilter<TenantAccessFilter>();           // may this user see that tenant?
+```
+
+Both mounts live side by side. The assets (`/_netgrid/*`) are published **once**, at the root, with the
+first mount made on the application; if your only mount is on a group, also call
+`app.MapNetOpenGridAssets()`.
+
+**2. Declare in the grid which route parameters it needs**, and build the query with them:
+
+```csharp
+services.AddNetOpenGrid().AddGrid<Call>("calls",
+    options => options
+        .WithContextParameters("tenant")               // read from the route, never from the query string
+        .WithKeysetPaging(k => k.Descending(c => c.StartedAt).Descending(c => c.Id))
+        .AddColumn(c => c.StartedAt)
+        /* … */,
+    (_, opts) => EFCoreGridDataSource<Call>.ForRequest(opts, request =>
+    {
+        var tenant = request["tenant"];                // GridRequestContext: parameters + the request's services
+        return request.Services.GetRequiredService<AppDb>().Calls.AsNoTracking().Where(c => c.Tenant == tenant);
+    }));
+```
+
+In the view the fragment is rendered as always; `ToGridRequestValues()` copies the request's query, services,
+path and **route values**:
+
+```csharp
+// Page /c/{tenant}/calls
+var html = await runtime.RenderFragmentAsync(Request.ToGridRequestValues(), ct);
+// → the fragment publishes prefix = "/c/acme/grids": its rows, values and export requests carry the tenant
+```
+
+| Rule | Detail |
+|---|---|
+| 🔒 **Where they come from** | From the request's route values (`{tenant}` in `/c/{tenant}/…`) or from what the host sets in code with `values.WithContext("planId", id)`. **Never** from the query string: `?tenant=other` changes nothing. |
+| 📥 **How they reach the source** | `GridQuery.Context` (`GridRequestContext`): `Parameters`, the indexer `request["tenant"]`, `TryGetValue` and `Services` (the request's `IServiceProvider`). Only declared parameters travel. `ForRequest` uses the request's services as they are, without opening another scope. |
+| 🚪 **A mount without the parameter** | A grid that declares `tenant` answers `404` through a mount whose route does not have it (`/admin/grids/calls/rows`): there is nowhere to take it from. |
+| ❗ **A fragment without the parameter** | Rendering the grid with no value for a declared parameter throws `GridConfigurationException` naming the one that is missing. |
+| 🧭 **Which mount the fragment publishes** | Among the mounts it can use (they have every parameter the grid declares, and the request has a value for each of theirs): the one **closest to the page** being rendered (most leading path segments in common), then the one with more parameters. A grid on a page under `/admin/…` keeps talking to `/admin/grids`; the same grid under `/c/acme/…` talks to `/c/acme/grids`. To decide it yourself: `values.WithRoutePrefix("/c/acme/grids")`. |
+| 🛂 **Identifying is not authorizing** | The parameter says *which* tenant the URL asks for. Whether the user may see it is up to your authorization, on the builder `MapNetOpenGrid` returns and on your page. |
+
+The repo's sample has it end to end: `samples/NetOpenGrid.Example` → `/c/acme/calls` (grid `calls` in `Program.cs`, page `Pages/Calls.cshtml`).
+
+---
+
 
 ## 📋 Excel-style filters (per-value counts)
 
@@ -548,6 +685,15 @@ Text, enum and boolean columns show a **checklist of distinct values with counts
 
 - Counts respect the current context (search + other filters) and **ignore the column's own filter** — classic Excel semantics.
 - In-list search, *Select all* and a truncation notice (`FilterValuesLimit`, default 200).
+- **Bounded list with server-side search:** the list never brings more than `FilterValuesLimit` values. With EF Core
+  it is `GROUP BY` + `ORDER BY` + `LIMIT n+1` in SQL; when there are more, what the user types in the list's search
+  box is searched **in the database** (`search=`), not among the values already loaded, and values already ticked
+  are kept while searching.
+- **`WithFilterValuesScanLimit(rows)`:** for tables where grouping everything filtered is still too expensive. The
+  list only looks at the first `rows` filtered rows and shows the values found there, **without counts**.
+- **`FilterEditor(GridFilterEditor.Operators)`** on a text column replaces the checklist with operator + value
+  (`contains` / `starts-with` / `ends-with`): what a column with nearly as many values as rows needs (a phone
+  number, a name). `GridFilterEditor.ValueList` forces the checklist; `Auto` is the usual behaviour.
 - Applying generates an `in` filter:
 
 ```
@@ -558,10 +704,26 @@ filter=category:in:["Books","Toys"]
 
 ```
 GET /netgrid/:id/values?field=category&<context>
-→ {"field":"category","totalDistinct":5,"limit":200,"values":[{"value":"Books","count":28},…]}
+→ {"field":"category","totalDistinct":5,"limit":200,"hasMore":false,"hasCounts":true,"serverSearch":true,
+   "values":[{"value":"Books","count":28},…]}
+
+GET /netgrid/:id/values?field=category&search=bo&<context>     ← only the values that contain "bo"
 ```
 
 Implemented across all three engines: in-memory (snapshot grouping), JSON (`JsonElement`) and EF Core (`GROUP BY` translated to SQL). Numeric/date columns keep the operator popover.
+When the list comes back truncated from EF Core, `totalDistinct` is the number of values returned and `hasMore` says there are more (counting them all would be the unbounded `DISTINCT` this avoids).
+
+**Range (`between`).** `.WithRangeFilter()` on a numeric or date column adds the `between` operator to the popover:
+two inputs (a date picker on date columns), both ends **included** and either one optional.
+
+```
+filter=startedAt:between:2026-01-01..2026-01-31     ← from the 1st through the 31st
+filter=duration:between:60..                        ← 60 or more
+```
+
+On a date-and-time column an upper end written as a plain date covers **that whole day** (`< next day`).
+In memory, EF Core and Npgsql translate it to `col >= @from AND col <= @to` (with parameters in SQL). It is
+opt-in: a column that does not ask for it keeps exactly the operators it had.
 
 ---
 
@@ -908,8 +1070,15 @@ filter, search, sort, column order (`cols`) and hidden columns (`hide`). `format
 ```
 
 - The toolbar ships a download button (a CSV / Excel menu when both formats are on) that exports the current view.
-- **Streaming:** iterates `MaxPageSize` pages and writes them straight to the response; memory stays bounded whatever the export size.
+- **Streaming:** rows are written straight to the response; memory stays bounded whatever the export size. With
+  `EFCoreGridDataSource<T>` it is **a single query** read with `AsAsyncEnumerable` (no `OFFSET`, no paging), in the
+  grid's order; other sources iterate `MaxPageSize` pages. A source of your own does the same by implementing
+  `IGridStreamingSource<T>`. The export ignores `cursor`, `page` and `pageSize`: it is always the whole filtered result.
 - **Cap:** `.WithMaxExportRows(n)` (default `100_000`; xlsx is also capped at Excel's 1,048,575 rows). Larger results get a `422` before anything is written.
+  With streaming the count that precedes it is bounded too (`LIMIT n+1`): it does not count the whole table to say it is too much.
+- **A format other than the screen's:** `.ExportFormat(value => text)` per column. The file (CSV and xlsx) gets that
+  text and nothing else of the value, for instance a masked number: `c.ExportFormat(n => n[..^4] + "****")`. In xlsx the
+  cell is text, not the typed number or date.
 
 **CSV** (RFC-4180)
 - Cell values use the column formatters (`Format`); `RawCellHtml` is ignored for safety.
@@ -1098,6 +1267,10 @@ you scroll down, and only the blocks near the viewport stay in the DOM.
 | `.WithMinHeight(css)` | `"64rem"` | ≈25 rows; prevents collapse while filtering. `""` disables it |
 | `.WithEmptyMessage(msg)` | `"No records found."` | Centered empty state |
 | `.WithMaxExportRows(n)` | `100000` | Export cap (CSV and xlsx); above it the endpoint returns `422` |
+| `.WithKeysetPaging(k => ...)` | off | [Keyset paging](#-keyset-paging-large-tables): `.Ascending(expr)` · `.Descending(expr)` (end in a unique key) · `.WithCountCap(n)` · `.NullsSortAs(GridKeysetNulls)` |
+| `.WithContextParameters(names)` | `[]` | [Context parameters](#-context-parameters-and-mounting-under-a-route) the grid takes from the route; they reach the source in `GridQuery.Context` |
+| `.WithFilterValuesLimit(n)` | `200` | Values a filter list shows (with EF Core the rest are found by searching on the server) |
+| `.WithFilterValuesScanLimit(rows)` | — | The value list only looks at the first `rows` filtered rows, without counts |
 | `.AddView(name, query)` | — | Predefined view (validated at build) |
 | `.WithSavedViews(bool)` | `true` | Users save their own views |
 | `.WithExportFormats(formats)` | `Csv \| Xlsx` | Formats offered by the export button and endpoint |
@@ -1135,6 +1308,9 @@ you scroll down, and only the blocks near the viewport stay in the DOM.
 | `.Pinned() / .PinnedRight()` | — | Pins the column to the left / right edge |
 | `.DataType(...)` | inferred | `Text · Numeric · Date · Boolean · Enum · Unknown` |
 | `.ExcelFormat(numFmt)` | General | The column's number format in xlsx exports |
+| `.ExportFormat(Func<TKey,string?>)` | the column's `Format` | The column's text in CSV and xlsx when it must differ from the screen (masking) |
+| `.WithRangeFilter()` | off | Adds `between` (inclusive range) to a numeric or date column |
+| `.FilterEditor(GridFilterEditor)` | `Auto` | `Operators`: operator + value on a text column · `ValueList`: checklist |
 | `.Aggregate(GridAggregate)` | `None` | `Sum \| Avg \| Min \| Max`; numeric columns only |
 | `.AggregateFormat(Func<GridAggregate,decimal,string?>)` | the column's `Format` | Custom display for the aggregates |
 
@@ -1161,7 +1337,7 @@ request an operator the engine cannot execute.
 | Type (TKey) | Preset | Operators |
 |---|---|---|
 | `string` | Text | `equals` · `not-equals` · `contains` · `starts-with` · `ends-with` · `is-empty` · `is-not-empty` |
-| numerics, `DateOnly`, `DateTime`, `DateTimeOffset` | Numeric | `equals` · `not-equals` · `gt` · `gte` · `lt` · `lte` |
+| numerics, `DateOnly`, `DateTime`, `DateTimeOffset` | Numeric | `equals` · `not-equals` · `gt` · `gte` · `lt` · `lte` · `between` (with `.WithRangeFilter()`) |
 | `enum` | Equality | `equals` · `not-equals` |
 | `bool` | Equality | `equals` · `not-equals` |
 | others (classes) | Equality | `equals` · `not-equals` (textual comparison) |
@@ -1184,6 +1360,8 @@ Compact symbols accepted in the query: `=` `!=` `>` `>=` `<` `<=` `~` (contains)
 | `cols` | `email,fullName` | column order (drag & drop; validated, missing ones appended) |
 | `format` | `xlsx` | `/export` only: `csv` (default) or `xlsx` |
 | `hide` | `email,city` | hidden columns (columns menu; validated, never hides them all) |
+| `cursor` | `eyJkIjoibiIs…` | keyset grids only: the opaque position the previous page returned; invalid = first page |
+| `search` | `bo` | `/values` only: filters the value list on the server (100 characters at most) |
 
 **Response** (`<tbody>` fragment + headers):
 
@@ -1192,6 +1370,11 @@ Compact symbols accepted in the query: `=` `!=` `>` `>=` `<` `<=` `~` (contains)
 | `X-Grid-Total` | Total after filtering (not paging) |
 | `X-Grid-Page` / `X-Grid-Page-Size` | Served page (normalized) |
 | `X-Grid-Page-Count` | Total pages |
+| `X-Grid-Paging: keyset` | The grid pages by keyset; the next four only come then |
+| `X-Grid-Has-Prev` / `X-Grid-Has-Next` | `1` or `0`: there is a previous / next page |
+| `X-Grid-Prev-Cursor` / `X-Grid-Next-Cursor` | The cursor to ask for it (`cursor=`); absent when there is none |
+| `X-Grid-Count` | `unknown` (nothing was counted: `X-Grid-Total` means nothing) · `exact` · `bounded` (with `X-Grid-Total-Capped: 1`, "more than N") |
+| `X-Grid-Cursor-Rejected` | `1` when the cursor received was not valid and the first page was served |
 | `X-Grid-Invalid-Filters` | Fields whose filter matches nothing because its value does not fit the column (JSON array); only when there are any |
 | `X-Grid-Filter-Labels` | Labels of the filtered values, ASCII JSON `{ field: { raw: label } }`; only when there are any. `labels=0` in the query skips them |
 | `Cache-Control: no-store` | Always fresh |
@@ -1367,7 +1550,14 @@ NetOpenGrid.slnx
 dotnet test
 ```
 
-**116 tests**: Domain (20) · Application (56) · Integration (27) · EFCore (13).
+**807 tests**: Domain (20) · Application (230) · Integration (302) · EFCore (211) · Npgsql (44).
+
+Three of the EFCore ones exercise the keyset pager against a real PostgreSQL and only run when given one (they
+create and drop the table `nog_test_calls`); without the variable they are skipped:
+
+```bash
+NOG_TEST_POSTGRES="Host=localhost;Port=5432;Username=postgres;Password=…;Database=…" dotnet test
+```
 
 - **Domain**: paging, operators (incl. `In`), results.
 - **Application**: builders (validation, pin), parser (whitelist/clamps/symbols/JSON `in`), pipeline
@@ -1428,6 +1618,9 @@ dotnet test
 - [x] Bulk actions on the selection: `AddBulkAction` · `RowSelectable`, events `netgrid:bulk-action` and `netgrid:selection`, messages `netgrid:clear-selection` · `netgrid:busy` · `netgrid:refresh`. `WithSelectionScope(Page)` limits the selection to the visible rows (1.4.3)
 - [x] Readable filter chips: header of hidden filter-only columns (`__NETGRID__.filterHeaders`) and value labels resolved on the server (`FilterValueLabels`, `IGridRuntime.ResolveFilterLabelsAsync`, `X-Grid-Filter-Labels` header) (1.5.0)
 - [x] A filter whose value does not fit the column returns no rows in every engine (Npgsql used to fail) and its chip is marked as invalid (1.5.0)
+- [x] Keyset paging in `EFCoreGridDataSource` (`WithKeysetPaging`): no `OFFSET`, no `COUNT`, a validated opaque cursor, an optional bounded count (1.7.0)
+- [x] Mounting under a route group with parameters and per-grid context parameters (`WithContextParameters`, `EFCoreGridDataSource<T>.ForRequest`), several mounts at once (1.7.0)
+- [x] Range filter (`WithRangeFilter`), `ILIKE` on PostgreSQL (`UseILike`), a bounded value list with server-side search, a per-column filter editor (`FilterEditor`), a format of its own for exports (`ExportFormat`) and the EF Core export as a single streamed query (1.7.0)
 
 ### 🧪 Quality
 

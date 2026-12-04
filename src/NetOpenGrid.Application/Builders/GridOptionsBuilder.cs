@@ -38,6 +38,9 @@ public sealed class GridOptionsBuilder<T>
     private int _headingLevel = 1;
     private bool _enableGroupPanel = true;
     private GridVirtualScroll? _virtualScroll;
+    private GridKeysetPaging<T>? _keyset;
+    private string[] _contextParameters = [];
+    private int? _filterValuesScanLimit;
     private GridAggregateRows _aggregateRows = GridAggregateRows.Footer | GridAggregateRows.GroupHeader;
     private string _emptyMessage = "No records found.";
     private Func<T, string?>? _rowKey;
@@ -136,6 +139,72 @@ public sealed class GridOptionsBuilder<T>
     public GridOptionsBuilder<T> WithFilterValuesLimit(int limit)
     {
         _filterValuesLimit = Math.Max(limit, 1);
+        return this;
+    }
+
+    /// <summary>
+    /// Bounds the work of a value list: it only looks at the first <paramref name="rows"/> filtered
+    /// rows (whichever the database reads first) and shows the values found there, without counts.
+    /// For tables where grouping every filtered row to count each value costs too much.
+    /// </summary>
+    public GridOptionsBuilder<T> WithFilterValuesScanLimit(int rows)
+    {
+        if (rows < 1)
+        {
+            throw new GridConfigurationException("The filter values scan limit must be at least 1.");
+        }
+
+        _filterValuesScanLimit = rows;
+        return this;
+    }
+
+    /// <summary>
+    /// Pages by keyset (seek) instead of OFFSET: the grid offers next, previous and first, the SQL
+    /// has no OFFSET and nothing counts the whole result. Declare the total order, ending in a key
+    /// that is unique per row:
+    /// <code>
+    /// .WithKeysetPaging(k =&gt; k.Descending(c =&gt; c.StartedAt).Descending(c =&gt; c.Id))
+    /// </code>
+    /// That order is the grid's default. When the user sorts by a column, the column goes first and
+    /// the declared keys break the ties, so the order stays total. Every sortable column therefore
+    /// needs an expression selector (<c>AddColumn(x =&gt; x.Prop)</c>). "Last page", "go to page N",
+    /// grouping and virtual scroll are not available in this mode.
+    /// </summary>
+    public GridOptionsBuilder<T> WithKeysetPaging(Action<GridKeysetBuilder<T>> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        var builder = new GridKeysetBuilder<T>();
+        configure(builder);
+        _keyset = builder.Build();
+        return this;
+    }
+
+    /// <summary>
+    /// Declares the values this grid takes from the route, by name: the tenant of
+    /// <c>/c/{tenant}/grids/…</c>, the parent of <c>/plans/{planId}/grids/…</c>. The data source gets
+    /// them in <c>GridQuery.Context</c>, next to the request's services. They are read from the route
+    /// values (or set by the host in code), never from the query string, and a request without one
+    /// of them gets a 404.
+    /// </summary>
+    public GridOptionsBuilder<T> WithContextParameters(params string[] names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+
+        foreach (var name in names)
+        {
+            if (string.IsNullOrWhiteSpace(name) || !ContextParameterPattern.IsMatch(name))
+            {
+                throw new GridConfigurationException(
+                    $"Context parameter '{name}' is invalid. Use the name of a route parameter: letters, digits or '_', starting with a letter.");
+            }
+
+            if (string.Equals(name, "gridId", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new GridConfigurationException("'gridId' is the grid's own route parameter and cannot be a context parameter.");
+            }
+        }
+
+        _contextParameters = names.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         return this;
     }
 
@@ -403,6 +472,7 @@ public sealed class GridOptionsBuilder<T>
         ValidateId();
         ValidatePaging();
         ValidateColumns();
+        ValidateKeyset();
 
         return new GridOptions<T>
         {
@@ -428,8 +498,12 @@ public sealed class GridOptionsBuilder<T>
             EnableColumnChooser = _enableColumnChooser,
             EnableThemeToggle = _enableThemeToggle,
             HeadingLevel = _headingLevel,
-            EnableGroupPanel = _enableGroupPanel,
+            // Keyset paging has no grouping (a group count is the very scan this mode avoids).
+            EnableGroupPanel = _enableGroupPanel && _keyset is null,
             VirtualScroll = _virtualScroll,
+            Keyset = _keyset,
+            ContextParameters = _contextParameters,
+            FilterValuesScanLimit = _filterValuesScanLimit,
             AggregateRows = _aggregateRows,
             EmptyMessage = _emptyMessage,
             EnableRowSelection = _enableRowSelection,
@@ -524,6 +598,35 @@ public sealed class GridOptionsBuilder<T>
             throw new GridConfigurationException("A row is either a link or an event: use WithRowLink(...) or WithRowEvent(...), not both.");
         }
     }
+
+    private void ValidateKeyset()
+    {
+        if (_keyset is null)
+        {
+            return;
+        }
+
+        if (_virtualScroll is not null)
+        {
+            throw new GridConfigurationException(
+                "Keyset paging and virtual scroll cannot be combined: virtual scroll sizes its scroller from the exact total, which keyset paging never computes.");
+        }
+
+        var unsortable = _columns
+            .Where(static c => c.IsSortable &&
+                               (c.SelectorExpression is null || !Keyset.GridKeysetValueCodec.IsSupported(c.SelectorExpression.ReturnType)))
+            .Select(static c => c.Field)
+            .ToArray();
+
+        if (unsortable.Length > 0)
+        {
+            throw new GridConfigurationException(
+                "With keyset paging a sortable column needs an expression selector (AddColumn(x => x.Prop, ...)) of a type a cursor can carry " +
+                $"(number, date, Guid, string, bool or enum). Fix or mark Sortable(false): {string.Join(", ", unsortable)}.");
+        }
+    }
+
+    private static readonly Regex ContextParameterPattern = new("^[A-Za-z][A-Za-z0-9_]{0,63}$", RegexOptions.Compiled);
 
     private static string ExtractMemberName<TKey>(Expression<Func<T, TKey>> selector)
     {

@@ -9,4 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/NetOpenGrid.Application/NetOpenGrid.Application.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="NetOpenGrid.Persistence.EFCore.Tests" />
+  </ItemGroup>
 </Project>

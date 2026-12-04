@@ -5,7 +5,8 @@ using NetOpenGrid.Domain.Columns;
 namespace NetOpenGrid.Infrastructure.Export;
 
 /// <summary>
-/// RFC-4180 CSV builder: cell values come from the column formatter (never RawCellHtml),
+/// RFC-4180 CSV builder: cell values come from the column's export text (its <c>ExportFormat</c>, or else
+/// its formatter; never RawCellHtml),
 /// quotes/commas/newlines are escaped, header row uses the column headers.
 /// Cells that a spreadsheet would evaluate as a formula (<c>= + - @</c>, tab, CR) are prefixed
 /// with <c>'</c> (OWASP "CSV injection"); plain numbers such as <c>-12.5</c> are left alone.
@@ -40,7 +41,7 @@ public static class GridCsvExporter
     {
         foreach (var row in rows)
         {
-            WriteLine(writer, columns.Select(c => c.Format(row) ?? string.Empty));
+            WriteLine(writer, columns.Select(c => c.ExportText(row) ?? string.Empty));
         }
     }
 

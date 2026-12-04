@@ -178,7 +178,52 @@ builder.Services.AddNetOpenGrid(
             scoped => scoped.GetRequiredService<ShopDb>().Orders.AsNoTracking().OrderBy(o => o.Id)))
 
     // 3) JSON grid.
-    .AddGrid(currenciesOptions, (_, opts) => new JsonGridDataSource(opts, CurrenciesPayload.Json));
+    .AddGrid(currenciesOptions, (_, opts) => new JsonGridDataSource(opts, CurrenciesPayload.Json))
+
+    // 4) Call explorer of a customer portal: a big table, one tenant per URL (/c/{tenant}/calls).
+    //    Two things together:
+    //    - Keyset paging: each page continues from the last row of the previous one (no OFFSET) and
+    //      nothing counts the table; the pager is first / previous / next. The order must end in a
+    //      unique key: here StartedAt DESC, then Id DESC. When the user sorts by a column, that
+    //      column goes first and these two break the ties.
+    //    - A context parameter: "tenant" comes from the route the grid is mounted under (see
+    //      MapGroup below), never from the query string, and the source builds its query with it.
+    .AddGrid<Call>("calls", options => options
+        .WithTitle("Call explorer")
+        .WithSubtitle("Keyset paging, tenant from the route")
+        .WithTheme("grid")
+        .WithDefaultPageSize(25)
+        .WithPageSizeChoices([25, 50, 100])
+        .WithMinHeight("")
+        .WithContextParameters("tenant")
+        .WithKeysetPaging(k => k
+            .Descending(c => c.StartedAt)
+            .Descending(c => c.Id)
+            .WithCountCap(10_000))                       // the pager says "more than 10000 records"; leave it out for no count at all
+        .WithFilterValuesLimit(50)                       // value lists show 50 values; the rest are found by typing
+        .AddColumn(c => c.StartedAt, c => c
+            .Header("Started")
+            .WithRangeFilter()                           // adds "between": two date inputs
+            .Format(d => d.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)))
+        .AddColumn(c => c.Extension)                     // 400 extensions: a checklist searched on the server
+        .AddColumn(c => c.Destination, c => c
+            .Searchable()
+            .FilterEditor(GridFilterEditor.Operators)    // contains / starts with / ends with instead of a checklist
+            .ExportFormat(MaskNumber))                   // the file hides the last digits; the screen does not
+        .AddColumn(c => c.Direction)
+        .AddColumn(c => c.Trunk)                         // nullable: NULLs sort last, and paging walks through them
+        .AddColumn(c => c.DurationSeconds, c => c
+            .Header("Duration")
+            .Align(ColumnAlign.End)
+            .WithRangeFilter()
+            .Format(s => TimeSpan.FromSeconds(s).ToString(@"m\:ss", CultureInfo.InvariantCulture))),
+        // The query is built per request: the request's own DbContext, and the tenant of its route.
+        // (On PostgreSQL add .UseILike() to match text with ILIKE instead of lower(...) LIKE.)
+        (_, opts) => EFCoreGridDataSource<Call>.ForRequest(opts, request =>
+        {
+            var tenant = request["tenant"];
+            return request.Services.GetRequiredService<ShopDb>().Calls.AsNoTracking().Where(c => c.Tenant == tenant);
+        }));
 
 var app = builder.Build();
 
@@ -187,6 +232,7 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<ShopDb>();
     db.Database.EnsureCreated();
     db.Orders.AddRange(OrderData.Create(5000));
+    db.Calls.AddRange(CallData.Create(40_000));
     db.SaveChanges();
 }
 
@@ -195,7 +241,7 @@ const string strictCsp = "default-src 'self'; script-src 'self'; style-src 'self
     + "connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'; object-src 'none'";
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path.StartsWithSegments("/strict"))
+    if (context.Request.Path.StartsWithSegments("/strict") || context.Request.Path.StartsWithSegments("/c"))
     {
         context.Response.Headers.ContentSecurityPolicy = strictCsp;
     }
@@ -205,6 +251,13 @@ app.Use(async (context, next) =>
 
 app.UseStaticFiles();      // site.css (the grid themes come from the assembly)
 app.MapNetOpenGrid();      // GET /netgrid/{id} · /rows · /values · /export · /_netgrid/*
+
+// A second mount, under a route with a parameter: GET /c/{tenant}/grids/{id}/rows · /values · /export.
+// The "calls" grid only answers here (the mount above has no tenant to give it), and a page under
+// /c/{tenant} (Pages/Calls.cshtml) renders its fragment with these URLs already filled in. The
+// builder it returns takes the portal's own authorization or endpoint filters, apart from the
+// mount above:  .RequireAuthorization("Portal").AddEndpointFilter<TenantAccessFilter>()
+app.MapGroup("/c/{tenant}").MapNetOpenGrid(o => o.Prefix = "/grids");
 app.MapRazorPages();       // the host pages under Pages/
 
 // The toolbar's download button uses the built-in GET /netgrid/{id}/export (whole filtered dataset).
@@ -285,5 +338,8 @@ app.MapGet("/orders/{id:int}/detail", async (int id, ShopDb db) =>
 });
 
 app.Run();
+
+// What the export of the "calls" grid writes for a phone number: +50422123456 becomes +5042212****.
+static string MaskNumber(string number) => number.Length > 6 ? number[..^4] + "****" : number;
 
 public partial class Program;
