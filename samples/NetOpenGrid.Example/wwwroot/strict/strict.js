@@ -12,3 +12,4 @@ for (const level of ['warn', 'error']) {
 window.addEventListener('error', (e) => keep('exception', `${e.message} ${e.filename ? e.filename.split('/').pop() + ':' + e.lineno : ''}`));
 document.addEventListener('netgrid:bulk-action', (e) => { keep('event', `bulk-action ${JSON.stringify(e.detail)}`); });
 document.addEventListener('netgrid:row-action', (e) => { keep('event', `row-action ${JSON.stringify(e.detail)}`); });
+document.addEventListener('netgrid:state', (e) => { keep('event', `state ${JSON.stringify(e.detail)}`); });

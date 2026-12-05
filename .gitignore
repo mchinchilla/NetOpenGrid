@@ -371,13 +371,8 @@ MigrationBackup/
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
 
-# Encrypted files and Data Protection keys
+# Encrypted files
 *.enc
-TekiumERP/keys/
 
-# User-uploaded files
-TekiumERP/wwwroot/uploads/
-
-# Pre-flight pg_dump snapshots taken by deploy.ps1 / deploy.sh -Update
-TekiumERP.Services/Sql/backups/
+# Database dumps
 *.dump

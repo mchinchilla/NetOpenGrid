@@ -8,6 +8,8 @@ public sealed class ShopDb(DbContextOptions<ShopDb> options) : DbContext(options
 
     public DbSet<Call> Calls => Set<Call>();
 
+    public DbSet<CallType> CallTypes => Set<CallType>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         var order = modelBuilder.Entity<Order>();
@@ -20,5 +22,10 @@ public sealed class ShopDb(DbContextOptions<ShopDb> options) : DbContext(options
         // The index the "calls" grid pages over: the tenant its query filters by, then the grid's
         // declared order (StartedAt DESC, Id DESC). Each page is a short range scan of it.
         call.HasIndex(c => new { c.Tenant, c.StartedAt, c.Id }).IsDescending(false, true, true);
+        call.HasOne(c => c.CallType).WithMany().HasForeignKey(c => c.CallTypeId);
+
+        var callType = modelBuilder.Entity<CallType>();
+        callType.HasKey(t => t.Id);
+        callType.Property(t => t.Id).ValueGeneratedNever();
     }
 }

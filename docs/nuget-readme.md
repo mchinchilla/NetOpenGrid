@@ -242,7 +242,10 @@ also call `app.MapNetOpenGridAssets()`.
   limits which rows can be picked. A click only raises `netgrid:bulk-action` with the selected keys (also
   through a same-origin `postMessage` when embedded in an iframe); your page does the work.
 - Readable filter chips: a hidden filter-only column shows its header, and `FilterValueLabels(...)` turns raw
-  filter values into labels (an id into its number) with one batched call per column and request.
+  filter values into labels (an id into its name) with one batched call per column and request. The same labels
+  show in the column's value checklist and its search box, while the filter keeps sending the raw value.
+- `netgrid:state`: an event on the grid root (and a `postMessage` from an iframe) every time the grid changes
+  state and rewrites the URL, with the grid's own query and its filters, search, sort and page split out.
 - Pinned (sticky) columns and drag-and-drop reordering persisted in `localStorage`.
 - i18n: English defaults, bundled Spanish preset, per-key overrides.
 - Deep links: `page`, `pageSize`, `sort`, `filter`, `q`, `groupby`, `expand` and `cols` all live in the URL.

@@ -3,6 +3,84 @@
 Los paquetes `NetOpenGrid`, `NetOpenGrid.Infrastructure`, `NetOpenGrid.Application`, `NetOpenGrid.Domain`,
 `NetOpenGrid.Persistence.EFCore` y `NetOpenGrid.Persistence.Npgsql` comparten número de versión.
 
+## 1.7.1
+
+Dos cosas que pide una página que aloja el grid y le pone sus propios filtros: que la lista de valores de una
+columna muestre un nombre y filtre por el id, y enterarse de cada cambio de estado del grid. Compatible con
+1.7.0: una columna sin etiquetas responde y se ve exactamente igual, y ningún evento, parámetro ni header
+existente cambia. La documentación está en el [README](README.md) ([inglés](README.en.md)).
+
+### Nuevo
+
+**Lista de valores con valor y etiqueta distintos** ([README](README.md#-filtros-tipo-excel-conteo-por-valor))
+
+- Cada elemento de la lista lleva su valor crudo y, si la tiene, su etiqueta. El checklist, el buscador de la
+  lista y el chip muestran la etiqueta; el filtro (`equals`, `in`) manda el valor crudo: se ve «Celular» y viaja
+  `filter=callType:in:["<guid>"]`.
+- `FilterValueLabels(...)` de la columna vale ahora también para la lista, no solo para los chips. El runtime lo
+  llama **una vez por request de `/values`**, con todos los valores de la lista, después de la consulta de la
+  fuente (nunca dos comandos a la vez). Sirve con cualquier fuente: `EFCoreGridDataSource<T>`, en memoria, JSON,
+  Npgsql o propia.
+- `GridValueCount.Label` (`string?`, `init`): una fuente propia (`IGridValueCountSource<T>`,
+  `IGridValueSearchSource<T>`) devuelve la etiqueta junto al valor, `new GridValueCount(id, n) { Label = nombre }`.
+  La etiqueta de la fuente gana, y esos valores no se le mandan al resolver.
+- `/values` añade `"label"` a cada elemento que la tiene, y una lista con etiquetas sale ordenada por etiqueta.
+- **Búsqueda por etiqueta.** El buscador de la lista busca en lo que se ve: la etiqueta cuando la hay, el valor
+  cuando no. Con la lista completa en el navegador, ahí mismo. Con la lista recortada, en `/values?search=`:
+  - Columna con `FilterValueLabels`: el resolver va de valor a etiqueta y no al revés, así que la base no puede
+    buscar por nombre. El runtime pide a la fuente los primeros `GridFilterLabels.ListSearchWindow` (1000) valores
+    distintos de la columna bajo los filtros actuales, sin texto, los etiqueta en **una** llamada al resolver y se
+    queda con los que contienen el texto. Una columna con más valores distintos que eso se busca en parte, y la
+    respuesta lo dice con `hasMore: true`.
+  - Fuente propia que devuelve etiquetas: recibe el texto en `GridValueListRequest.Search` y lo busca en la
+    etiqueta. Si la columna tiene además `FilterValueLabels` (para el chip de un filtro que llega en un link), la
+    fuente lo declara con `IGridValueSearchSource<T>.SearchesLabels(column)` y el runtime le pasa el texto tal cual.
+  - Columna sin etiquetas: igual que en 1.7.0 (`LIKE` en la base con EF Core).
+- Las etiquetas viajan como texto (JSON, y `x-text` en el checklist), nunca como HTML.
+
+**Evento `netgrid:state`** ([README](README.md#eventos-que-salen-del-grid))
+
+- Se dispara en la raíz del grid, con `bubbles`, cada vez que el grid cambia de estado y reescribe la URL: un
+  filtro desde el encabezado, un chip que se quita, la búsqueda, el orden, otra página o tamaño de página, y
+  también agrupar u ocultar y reordenar columnas. Dentro de un iframe el mismo payload sale además con
+  `postMessage`, como los demás eventos.
+- `detail = { grid, query, filters, q, sort, page, pageSize, cursor, groupBy }`. `query` es la query del grid tal
+  como queda en la URL, sin los parámetros de la página que lo aloja; `filters` es
+  `[{ field, op, value, values? }]` (`values`: los elementos de un `in`).
+- Una vez por cambio: recargar la misma vista (`netgrid:refresh`) no lo dispara. Tampoco el primer render, ni
+  cuando htmx vuelve a insertar el grid.
+- Sale al reescribirse la URL, antes de que llegue la respuesta de `/rows`.
+
+### Cambios de comportamiento
+
+- Una columna con checklist que **ya** tenía `FilterValueLabels` (para sus chips) muestra ahora las etiquetas
+  también en la lista, ordenada por etiqueta, y su resolver recibe una llamada por cada request de `/values` con
+  hasta `FilterValuesLimit` valores (hasta `ListSearchWindow` cuando se busca en una lista recortada). Conviene
+  que resuelva el lote en una sola consulta (`WHERE id = ANY(@ids)`).
+- En esas columnas el buscador de la lista ya no encuentra por el valor crudo (el id) sino por la etiqueta. Un
+  valor sin etiqueta se sigue encontrando por su valor.
+
+### Compatibilidad
+
+- `GridValueCount(Value, Count)` conserva su constructor y su deconstrucción; `Label` es una propiedad `init`.
+  Como en todo `record`, entra en la igualdad y en `ToString()`, y aparece (`null`) si tu código serializa el
+  registro directamente.
+- `IGridValueSearchSource<T>.SearchesLabels` tiene implementación por defecto (`false`): las fuentes existentes
+  no cambian.
+- El JSON de `/values` de una columna sin etiquetas es idéntico, byte a byte, al de 1.7.0.
+- No hay parámetros de query nuevos. Lo que 1.7.0 garantiza sigue igual: sin `<script>` en línea ni `style=""`,
+  estado en `<template data-netgrid-state>`, htmx 2 y build CSP de Alpine, `destroy()`, clases bajo
+  `[data-netgrid]`.
+
+### Notas
+
+- Para mostrar el nombre en la **celda** de una columna que guarda el id usa `RawCellHtml` (con el texto
+  codificado) y `ExportFormat` para el archivo. `Format(...)` no sirve aquí: también da el valor de la lista y de
+  los grupos, y el filtro mandaría el nombre.
+- Un `Guid` no trae checklist por defecto: `FilterEditor(GridFilterEditor.ValueList)`.
+- Pruebas: 846. Las del cliente ejecutan el `netopengrid.js` que se publica dentro de un motor JavaScript
+  ([Jint](https://github.com/sebastienros/jint), dependencia solo del proyecto de pruebas) contra el servidor de pruebas.
+
 ## 1.7.0
 
 Dos cosas para grids sobre tablas grandes en aplicaciones multi-tenant, más varios filtros. Todo es

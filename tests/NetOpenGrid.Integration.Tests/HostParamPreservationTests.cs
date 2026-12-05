@@ -35,10 +35,10 @@ public class HostParamPreservationTests
     /// The merge must not reach <c>toParams</c> itself. That function also builds the
     /// <c>/rows</c> and <c>/values</c> fetches, the export URL and the query persisted in a
     /// saved view: merging there would send the host page's parameters to the server on every
-    /// request and bake whatever was in the URL into stored state. For TekiumERP that is not
-    /// hypothetical — its input-sanitization middleware answers 400 to any query value holding
-    /// <c>--</c> or a SQL keyword, and htmx does not swap a 4xx, so the grid would simply stop
-    /// responding with no message anywhere.
+    /// request and bake whatever was in the URL into stored state. That is not hypothetical:
+    /// a host whose input-sanitization middleware answers 400 to any query value holding
+    /// <c>--</c> or a SQL keyword would see the grid simply stop responding, with no message
+    /// anywhere, because htmx does not swap a 4xx.
     ///
     /// <para>Exactly two occurrences: the declaration and the single call site.</para>
     /// </summary>

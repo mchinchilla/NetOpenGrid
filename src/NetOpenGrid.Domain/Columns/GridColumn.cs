@@ -81,10 +81,10 @@ public sealed class GridColumn<T>
     public bool IsVisible { get; init; } = true;
 
     /// <summary>
-    /// Resolves the raw values of this column's active filters into readable labels for the filter
-    /// chips (an id into its number). Called at most once per request, with every value, and only
-    /// when the column has an <c>equals</c>, <c>not-equals</c> or <c>in</c> filter. Works on hidden
-    /// columns too.
+    /// Resolves raw values of this column into readable labels (an id into its number or name): for
+    /// the filter chips, the values of its active <c>equals</c>, <c>not-equals</c> and <c>in</c>
+    /// filters; for the value checklist (<c>/values</c>), the values of the list. Called at most once
+    /// per request, with every value, and never with none. Works on hidden columns too.
     /// </summary>
     public GridFilterValueLabelResolver? FilterValueLabels { get; init; }
 

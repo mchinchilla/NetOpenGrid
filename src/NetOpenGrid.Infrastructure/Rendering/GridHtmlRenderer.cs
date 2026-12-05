@@ -1350,7 +1350,9 @@ public sealed class GridHtmlRenderer<TItem>
         w.Write(")\" :key=\"item.value\">");
         w.Write("<label class=\"flex cursor-pointer items-center gap-2 py-0.5 text-sm\">");
         w.Write("<input type=\"checkbox\" class=\"h-4 w-4 accent-brand-600\" :checked=\"item.checked\" @change=\"item.checked = !item.checked\">");
-        w.Write("<span class=\"flex-1 truncate\" x-text=\"item.value\"></span>");
+        // item.text: the label of the value when it has one, else the value (set in netopengrid.js, loadListValues).
+        // Always through x-text, so a label is text and never markup.
+        w.Write("<span class=\"flex-1 truncate\" x-text=\"item.text\"></span>");
         w.Write("<span class=\"text-xs tabular-nums text-neutral-400\" x-show=\"hasCount(item)\" x-text=\"item.count\"></span>");
         w.Write("</label></template>");
         w.Write("<div x-show=\"listTruncated(");

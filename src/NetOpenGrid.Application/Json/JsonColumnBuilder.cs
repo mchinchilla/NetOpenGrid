@@ -83,12 +83,14 @@ public sealed class JsonColumnBuilder
     }
 
     /// <summary>
-    /// Readable labels for the raw values of this column's active filters, shown in the filter chips
-    /// (an id as its number or name). The runtime calls it at most once per request, with every
-    /// value of the column's <c>equals</c>, <c>not-equals</c> and <c>in</c> filters, and never when
-    /// the column has none. It runs after the rows are loaded, never at the same time as the data
-    /// source, so it may share the request's database connection. A value missing from the result,
-    /// or a resolver that throws, leaves the raw value in the chip. Works on hidden columns too.
+    /// Readable labels for raw values of this column (an id as its number or name), shown in the
+    /// filter chips and in the value checklist; the filter always sends the raw value. The runtime
+    /// calls it at most once per request, never with nothing to label: with every value of the
+    /// column's <c>equals</c>, <c>not-equals</c> and <c>in</c> filters when it loads rows, and with
+    /// the values of the column's list when it answers <c>/values</c>. It runs after the data source,
+    /// never at the same time, so it may share the request's database connection. A value missing
+    /// from the result, or a resolver that throws, leaves the raw value on screen. Works on hidden
+    /// columns too.
     /// <code>
     /// .FilterValueLabels(async (ctx, ct) =&gt;
     /// {

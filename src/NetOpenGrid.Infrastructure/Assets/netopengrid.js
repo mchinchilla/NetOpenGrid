@@ -234,9 +234,17 @@
   // is dropped and the grid starts over at the first page (the server refuses such a cursor too).
   const keysetQuery = (state) => JSON.stringify([state.pageSize, state.sorts, state.filters, state.q]);
 
+  // The grid's own query (no host parameters) as the host page was last told of it, per grid: netgrid:state fires when
+  // it really changed. Outside Alpine, like the rest of the bookkeeping. No entry means the grid is still starting.
+  const announcedQuery = new Map();
+
+  // The one place the address bar is written, so it is also where the host page learns the state changed. The grid's
+  // own query is built apart: the merge below adds the host's parameters to the params it is given.
   const writeAddress = (state) => {
+    const own = toParams(state).toString();
     const query = withHostParams(toParams(state)).toString();
     window.history.replaceState(null, '', `${window.location.pathname}${query ? '?' + query : ''}`);
+    state.announceState(own);
     return query;
   };
 
@@ -544,6 +552,8 @@
       },
 
       init() {
+        // Nothing is announced while the grid starts: the first render is not a change of state.
+        announcedQuery.delete(id);
         readState(id);
         applySizes(this.$el);
         const initial = window.__NETGRID__?.initial?.[id];
@@ -662,6 +672,10 @@
           this.applyHeaderOrder();
           this.refresh();
         }
+
+        // From here on a rewrite of the address with another query is a change of state (netgrid:state). A refresh that
+        // init itself started above has already written the address, so it is part of this baseline.
+        announcedQuery.set(id, toParams(this).toString());
       },
 
       // The one rule for a column order, the same as the server's (GridRuntime.ResolveColumnOrder):
@@ -1662,6 +1676,40 @@
         this.notifyHost('netgrid:action', { grid: this.id, action, key });
       },
 
+      // netgrid:state: the grid's state changed and the address bar was rewritten (a filter from a header, a chip
+      // removed, a search, a sort, another page or page size, a saved view, a column moved or hidden). `query` is the
+      // grid's own query as it now stands in the URL, without the host page's parameters. Raised once per change: a
+      // refresh of the same view announces nothing, and neither does the first render. It goes out when the address
+      // changes, before the new rows arrive, so the host can load what depends on the filters at the same time.
+      announceState(query) {
+        const last = announcedQuery.get(this.id);
+        if (last === undefined || last === query) return;
+        announcedQuery.set(this.id, query);
+        this.notifyHost('netgrid:state', this.stateDetail(query));
+      },
+
+      // Plain copies, never the reactive state: postMessage cannot clone an Alpine proxy.
+      stateDetail(query) {
+        const filters = Object.entries(this.filters)
+          .filter(([, f]) => f)
+          .map(([field, f]) => {
+            const filter = { field, op: f.op, value: isEmptyOp(f.op) ? '' : String(f.value ?? '') };
+            if (f.op === 'in') filter.values = parseInValues(f.value);
+            return filter;
+          });
+        return {
+          grid: this.id,
+          query,
+          filters,
+          q: this.q ? this.q.slice(0, MAX_SEARCH) : '',
+          sort: this.sorts.map((s) => ({ field: s.field, dir: s.dir })),
+          page: this.page,
+          pageSize: this.pageSize,
+          cursor: this.cursor || '',
+          groupBy: [...this.groupBy]
+        };
+      },
+
       // A bulk action only tells the host which keys are selected; the grid runs nothing.
       bulkAction(action, button) {
         if (this.bulkDisabled(action)) return;
@@ -2164,9 +2212,12 @@
             else selected.delete(item.value);
           }
 
+          // `value` is what the filter sends; `text` is what the list shows and its search looks at: the entry's label
+          // when the server sent one (the name behind an id), else the value itself, as always.
           const hasCounts = data.hasCounts !== false;
           const items = (data.values || []).map((entry) => ({
             value: entry.value,
+            text: typeof entry.label === 'string' && entry.label !== '' ? entry.label : entry.value,
             count: hasCounts ? entry.count : null,
             checked: selected.has(entry.value)
           }));
@@ -2174,12 +2225,14 @@
           if (search !== undefined) {
             const listed = new Set(items.map((item) => item.value));
             for (const item of previous) {
-              if (item.checked && !listed.has(item.value)) items.push({ value: item.value, count: null, checked: true, kept: true });
+              if (item.checked && !listed.has(item.value)) items.push({ value: item.value, text: item.text, count: null, checked: true, kept: true });
             }
           } else {
+            // A value of the active filter the list does not bring: named as its chip names it.
+            const labels = this.filterValueLabels[field] || {};
             const listed = new Set(items.map((item) => item.value));
             for (const value of selected) {
-              if (!listed.has(value)) items.push({ value, count: null, checked: true, kept: true });
+              if (!listed.has(value)) items.push({ value, text: labels[value] ?? value, count: null, checked: true, kept: true });
             }
           }
 
@@ -2226,7 +2279,7 @@
         const needle = this.listSearch.trim().toLowerCase();
         // A list searched on the server already holds the matches (plus the ticked values kept from before).
         if (!needle || this.listMeta[field]?.remote) return items;
-        return items.filter((item) => item.value.toLowerCase().includes(needle));
+        return items.filter((item) => item.text.toLowerCase().includes(needle));
       },
 
       listAllSelected(field) {
@@ -2335,14 +2388,21 @@
         const field = this.editing;
 
         if (this.columnInfo(field)?.mode === 'list') {
-          const selected = (this.listItems[field] || [])
-            .filter((item) => item.checked)
-            .map((item) => item.value);
+          const checked = (this.listItems[field] || []).filter((item) => item.checked);
+          const selected = checked.map((item) => item.value);
 
           if (selected.length > 0) {
             this.filters[field] = { op: 'in', value: JSON.stringify(selected) };
           } else {
             delete this.filters[field];
+          }
+
+          // The chip reads like the list did, from the start: the labels of the ticked values go where the chips look.
+          const labelled = checked.filter((item) => item.text !== item.value);
+          if (labelled.length > 0) {
+            const labels = { ...(this.filterValueLabels[field] || {}) };
+            for (const item of labelled) labels[item.value] = item.text;
+            this.filterValueLabels = { ...this.filterValueLabels, [field]: labels };
           }
 
           this.cancelEditing();
@@ -2510,6 +2570,7 @@
       // Alpine calls it when the component's tree is removed (an htmx swap through alpine-compat, a page change).
       destroy() {
         this.listeners?.abort();
+        announcedQuery.delete(this.id);
         clearTimeout(listTimers.get(this.id));
         listTimers.delete(this.id);
       },

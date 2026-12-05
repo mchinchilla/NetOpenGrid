@@ -355,31 +355,7 @@ public sealed class GridRuntime<TItem> : IGridRuntime
                 continue;
             }
 
-            IReadOnlyDictionary<string, string>? resolved;
-            try
-            {
-                resolved = await column.FilterValueLabels!(
-                    new GridFilterValueLabelContext(column.Field, values, services),
-                    cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                // The request itself was aborted: nobody is waiting for the response.
-                throw;
-            }
-            catch (Exception ex)
-            {
-                // A label is decoration: a resolver that throws, times out or is cancelled on its own
-                // never breaks the page or the rows. The chip shows the raw value.
-                _logger?.LogWarning(
-                    ex,
-                    "NetOpenGrid '{Grid}': the filter value labels of column '{Field}' could not be resolved; its filter chips show the raw values.",
-                    _options.Id,
-                    column.Field);
-                continue;
-            }
-
-            var matched = MatchLabels(values, resolved);
+            var matched = await ResolveColumnLabelsAsync(column, values, services, "its filter chips show", cancellationToken);
             if (matched is not null)
             {
                 (labels ??= new(StringComparer.Ordinal))[column.Field] = matched;
@@ -387,6 +363,45 @@ public sealed class GridRuntime<TItem> : IGridRuntime
         }
 
         return labels ?? GridFilterLabels.None;
+    }
+
+    /// <summary>
+    /// One call to the column's resolver with these values: raw value → label for the ones it named,
+    /// or null when it named none or failed.
+    /// </summary>
+    private async ValueTask<Dictionary<string, string>?> ResolveColumnLabelsAsync(
+        GridColumn<TItem> column,
+        List<string> values,
+        IServiceProvider services,
+        string fallback,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyDictionary<string, string>? resolved;
+        try
+        {
+            resolved = await column.FilterValueLabels!(
+                new GridFilterValueLabelContext(column.Field, values, services),
+                cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The request itself was aborted: nobody is waiting for the response.
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // A label is decoration: a resolver that throws, times out or is cancelled on its own
+            // never breaks the page, the rows or the value list. The raw value is shown.
+            _logger?.LogWarning(
+                ex,
+                "NetOpenGrid '{Grid}': the filter value labels of column '{Field}' could not be resolved; {Fallback} the raw values.",
+                _options.Id,
+                column.Field,
+                fallback);
+            return null;
+        }
+
+        return MatchLabels(values, resolved);
     }
 
     /// <summary>Distinct raw values of the field's equals, not-equals and in filters, in request order.</summary>
@@ -584,28 +599,133 @@ public sealed class GridRuntime<TItem> : IGridRuntime
         // narrowed by what the user typed. Any other source returns its whole list, cut here.
         var searchSource = _dataSource as IGridValueSearchSource<TItem>;
         var search = searchSource is null ? null : NormalizeValueSearch(values.Get("search"));
+        var limit = _options.FilterValuesLimit;
+
+        // A column with a label resolver is searched by what the user reads, and the resolver only
+        // goes from value to label: the source is asked for the first values of the column without
+        // the search (GridFilterLabels.ListSearchWindow), and the search runs here once they have
+        // their labels. Handing the text to the source would have it match the raw ids instead.
+        // A source that says it searches its own labels gets the text as any other search does.
+        var labelSearch = search is not null
+            && column.FilterValueLabels is not null
+            && !searchSource!.SearchesLabels(column);
 
         var counts = searchSource is not null
             ? await searchSource.GetValuesAsync(
                 column,
                 normalization.Query,
-                new GridValueListRequest(search, _options.FilterValuesLimit, _options.FilterValuesScanLimit),
+                labelSearch
+                    ? new GridValueListRequest(null, Math.Max(limit, GridFilterLabels.ListSearchWindow), _options.FilterValuesScanLimit)
+                    : new GridValueListRequest(search, limit, _options.FilterValuesScanLimit),
                 cancellationToken)
             : await countingSource.GetValuesAsync(column, normalization.Query, cancellationToken);
+
+        // After the source, never next to it: a host with one database connection per request.
+        var list = await LabelListAsync(column, counts.Values, values.Services ?? NoServices.Instance, cancellationToken);
+        var totalDistinct = counts.TotalDistinct;
+        var hasMore = counts.HasMore || counts.TotalDistinct > counts.Values.Count;
+
+        if (labelSearch)
+        {
+            var matches = list.Where(entry => entry.Text.Contains(search!, StringComparison.OrdinalIgnoreCase)).ToList();
+            hasMore = hasMore || matches.Count > limit;
+            list = matches.Count > limit ? matches.GetRange(0, limit) : matches;
+            totalDistinct = list.Count + (hasMore ? 1 : 0);
+        }
 
         var payload = JsonSerializer.Serialize(new
         {
             field,
-            totalDistinct = counts.TotalDistinct,
-            limit = _options.FilterValuesLimit,
-            hasMore = counts.HasMore || counts.TotalDistinct > counts.Values.Count,
+            totalDistinct,
+            limit,
+            hasMore,
             hasCounts = counts.HasCounts,
             serverSearch = searchSource is not null,
             search = search ?? string.Empty,
-            values = counts.Values
+            values = list
         }, JsonOptions);
 
         return payload;
+    }
+
+    /// <summary>
+    /// One entry of the <c>/values</c> answer. <c>label</c> is only written when there is one, so the
+    /// list of a column without labels is the same JSON it was in 1.7.0.
+    /// </summary>
+    private sealed record ValueListEntry(string Value, int Count)
+    {
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? Label { get; init; }
+
+        /// <summary>What the checklist shows for the entry, and what its search looks at.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string Text => Label ?? Value;
+    }
+
+    /// <summary>
+    /// The list as it goes out, each value with its label when it has one: the label the source gave
+    /// it, else the one the column's <c>FilterValueLabels</c> resolves. The resolver gets every value
+    /// the source left without a label in one call (the blank value is never sent), and is not called
+    /// when there is none. A list with labels is ordered by them, since they are what is read; one
+    /// without keeps the source's order.
+    /// </summary>
+    private async ValueTask<List<ValueListEntry>> LabelListAsync(
+        GridColumn<TItem> column,
+        IReadOnlyList<GridValueCount> source,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        Dictionary<string, string>? resolved = null;
+
+        if (column.FilterValueLabels is not null)
+        {
+            var missing = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var entry in source)
+            {
+                if (string.IsNullOrWhiteSpace(entry.Label) && !string.IsNullOrEmpty(entry.Value) && seen.Add(entry.Value))
+                {
+                    missing.Add(entry.Value);
+                }
+            }
+
+            if (missing.Count > 0)
+            {
+                resolved = await ResolveColumnLabelsAsync(column, missing, services, "its value list shows", cancellationToken);
+            }
+        }
+
+        var list = new List<ValueListEntry>(source.Count);
+        var labelled = false;
+
+        foreach (var entry in source)
+        {
+            var label = string.IsNullOrWhiteSpace(entry.Label) ? null : entry.Label;
+            if (label is null)
+            {
+                resolved?.TryGetValue(entry.Value, out label);
+            }
+
+            // A label that says what the value already says is no label.
+            if (string.Equals(label, entry.Value, StringComparison.Ordinal))
+            {
+                label = null;
+            }
+
+            labelled |= label is not null;
+            list.Add(new ValueListEntry(entry.Value, entry.Count) { Label = label });
+        }
+
+        if (labelled)
+        {
+            list.Sort(static (a, b) =>
+            {
+                var byText = StringComparer.InvariantCultureIgnoreCase.Compare(a.Text, b.Text);
+                return byText != 0 ? byText : StringComparer.Ordinal.Compare(a.Value, b.Value);
+            });
+        }
+
+        return list;
     }
 
     private static string? NormalizeValueSearch(string? raw)

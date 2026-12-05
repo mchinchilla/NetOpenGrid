@@ -47,6 +47,17 @@ public static class GridFilterLabels
     /// </summary>
     public const int MaxHeaderLength = 3072;
 
+    /// <summary>
+    /// How many distinct values of a column the runtime looks at when the value list of a column with
+    /// <c>FilterValueLabels</c> is searched (<c>/values?search=</c>). The resolver maps values to
+    /// labels and not the other way round, so a search by label cannot run in the database: the
+    /// runtime asks the source for the first values of the column in its own order (this many, or the
+    /// grid's <c>FilterValuesLimit</c> when that is higher), labels them in one resolver call and keeps
+    /// the ones whose label contains the text. A column with more distinct values than this under the
+    /// current query is searched in part, and the answer says so with <c>hasMore</c>.
+    /// </summary>
+    public const int ListSearchWindow = 1000;
+
     public static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> None { get; } =
         new Dictionary<string, IReadOnlyDictionary<string, string>>(0);
 

@@ -211,6 +211,30 @@ builder.Services.AddNetOpenGrid(
             .FilterEditor(GridFilterEditor.Operators)    // contains / starts with / ends with instead of a checklist
             .ExportFormat(MaskNumber))                   // the file hides the last digits; the screen does not
         .AddColumn(c => c.Direction)
+        // A column filtered by id and read by name. The row and the filter carry the id of the call
+        // type (filter=callTypeId:in:["7d2f1c1a-…"]), so the URL does not depend on how a type is
+        // called; the checklist, its search box and the chip show the name.
+        //  - FilterValueLabels gives the names: one call per request with every id to name (those
+        //    of the list, or those of the active filter), on the request's own DbContext.
+        //  - The cell shows the name with RawCellHtml, not with Format: Format is also the text of
+        //    the value in the list, which has to stay the id.
+        .AddColumn(c => c.CallTypeId, c => c
+            .Header("Type")
+            .FilterEditor(GridFilterEditor.ValueList)    // a Guid column gets operator + value otherwise
+            .Sortable(false)                             // sorting by an id says nothing
+            .RawCellHtml(c => WebUtility.HtmlEncode(c.CallType?.Name))
+            .ExportFormat(id => CallData.TypeName(id))
+            .FilterValueLabels(async (ctx, ct) =>
+            {
+                var ids = ctx.Values
+                    .Select(v => Guid.TryParse(v, out var id) ? id : (Guid?)null)
+                    .OfType<Guid>()
+                    .ToArray();
+                var db = ctx.Services.GetRequiredService<ShopDb>();
+                return await db.CallTypes.AsNoTracking()
+                    .Where(t => ids.Contains(t.Id))
+                    .ToDictionaryAsync(t => t.Id.ToString(), t => t.Name, ct);
+            }))
         .AddColumn(c => c.Trunk)                         // nullable: NULLs sort last, and paging walks through them
         .AddColumn(c => c.DurationSeconds, c => c
             .Header("Duration")
@@ -222,7 +246,9 @@ builder.Services.AddNetOpenGrid(
         (_, opts) => EFCoreGridDataSource<Call>.ForRequest(opts, request =>
         {
             var tenant = request["tenant"];
-            return request.Services.GetRequiredService<ShopDb>().Calls.AsNoTracking().Where(c => c.Tenant == tenant);
+            return request.Services.GetRequiredService<ShopDb>().Calls.AsNoTracking()
+                .Include(c => c.CallType)                // the name the "Type" cell shows
+                .Where(c => c.Tenant == tenant);
         }));
 
 var app = builder.Build();
@@ -232,6 +258,7 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<ShopDb>();
     db.Database.EnsureCreated();
     db.Orders.AddRange(OrderData.Create(5000));
+    db.CallTypes.AddRange(CallData.Types);
     db.Calls.AddRange(CallData.Create(40_000));
     db.SaveChanges();
 }

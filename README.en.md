@@ -93,7 +93,8 @@ flowchart LR
 | | Typed, reflection-free | Delegate or expression selectors; sort/filter/search strategies compiled once at startup |
 | 🔍 **Filters** | By operator | 11 operators with per-column-type whitelist (text/num/date/enum/bool) |
 | | Excel-style | Distinct-value checklist **with counts** (Excel context: ignores the column's own filter) |
-| | Readable chips | Hidden filter-only columns show their header; `FilterValueLabels` shows an id as its number |
+| | Readable chips | Hidden filter-only columns show their header; `FilterValueLabels` shows an id as its name, in the chip and in the value list |
+| | Events for the page | `netgrid:state` reports every change of filters, search, sort or page with the grid's query |
 | | Global search | `q` with debounce, OR across `Searchable` columns |
 | ↕️ **Sorting** | Stable multi-sort | Shift-click, deterministic ties (decorated array), nulls first |
 | 🗂️ **Grouping** | Nested up to 3 levels | `groupby` + `expand` in the URL; chevron headers with counts; groups are paged |
@@ -713,6 +714,61 @@ GET /netgrid/:id/values?field=category&search=bo&<context>     ← only the valu
 Implemented across all three engines: in-memory (snapshot grouping), JSON (`JsonElement`) and EF Core (`GROUP BY` translated to SQL). Numeric/date columns keep the operator popover.
 When the list comes back truncated from EF Core, `totalDistinct` is the number of values returned and `hasMore` says there are more (counting them all would be the unbounded `DISTINCT` this avoids).
 
+**A value and a label of its own.** A column that stores an id (a Guid, a code) can show the name in the list and
+still filter by the id. Every entry carries its raw value and, when it has one, its label: the checklist, the
+list's search box and the chip show the label; the filter (`equals`, `in`) sends the raw value, which is what
+stays in the URL.
+
+```csharp
+.AddColumn(c => c.CallTypeId, c => c
+    .Header("Type")
+    .FilterEditor(GridFilterEditor.ValueList)                     // a Guid gets no checklist by default
+    .RawCellHtml(c => WebUtility.HtmlEncode(c.CallType?.Name))    // the cell shows the name
+    .ExportFormat(id => names[id])                                // and so does the file
+    .FilterValueLabels(async (ctx, ct) =>                         // id → name: list and chips
+    {
+        var db = ctx.Services.GetRequiredService<AppDbContext>();
+        var ids = ctx.Values.Select(Guid.Parse).ToArray();
+        return await db.CallTypes
+            .Where(t => ids.Contains(t.Id))
+            .ToDictionaryAsync(t => t.Id.ToString(), t => t.Name, ct);
+    }))
+```
+
+```
+GET /c/acme/grids/calls/values?field=callTypeId
+→ {…,"values":[{"value":"7d2f1c1a-0003-…","count":6244,"label":"International"},
+               {"value":"7d2f1c1a-0001-…","count":6277,"label":"Mobile"},…]}
+
+filter=callTypeId:in:["7d2f1c1a-0001-…"]          ← what the checklist sends when "Mobile" is ticked
+```
+
+- **Where the label comes from.** From the column's `FilterValueLabels`, the same resolver the
+  [chips](#️-filter-chips-headers-of-filter-only-columns-and-value-labels) use: the runtime calls it **once per
+  `/values` request** with every value of the list, after the source's query. It works with any source (EF Core,
+  in-memory, JSON, Npgsql, your own). A source of your own may return it itself,
+  `new GridValueCount(id, n) { Label = name }`: that one wins, and the value is not sent to the resolver.
+- **No label, no change.** The entry goes without `"label"` and shows its value; a column without
+  `FilterValueLabels` answers the same JSON as ever.
+- **Order.** A list with labels comes sorted by label; without labels it keeps the source's order.
+- **Text, never HTML.** The label travels in the JSON and is drawn with `x-text`.
+- **The cell.** Use `RawCellHtml` (with the text encoded) or a separate column to show the name. `Format(...)`
+  will not do: it also gives the value of the list and of the groups, so the filter would send the name.
+
+**The list's search box looks at what is shown**: the label when there is one, the value when there is not
+(typing a piece of a Guid finds nothing in a list of names). With the whole list in the browser it searches right
+there. With a cut list it asks `/values?search=`, and then it depends on who knows the name:
+
+| Column | What `/values?search=` does |
+|---|---|
+| No labels | What 1.7.0 did: the source looks in the value (`LIKE` in the database with EF Core) |
+| With `FilterValueLabels` | The resolver goes from value to label and not back, so the database cannot search by name. The runtime asks the source for the first **1000** distinct values of the column under the current filters (`GridFilterLabels.ListSearchWindow`, or `FilterValuesLimit` when higher), with no text; labels them in **one** resolver call and returns the ones that contain the text, up to `FilterValuesLimit` |
+| A source of your own that returns `Label` | It gets the text in `GridValueListRequest.Search` and looks for it in the label, in its database. If the column also has `FilterValueLabels` (for the chip of a filter that comes in a link), the source says so with `SearchesLabels(column) => true` and gets the text all the same |
+
+The limit of the second row: a column with more than 1000 distinct values (under the current filters) is searched
+only among the first 1000 in the source's order, and the answer says so with `hasMore: true`. For a catalog that
+large, search by name belongs in a source of your own with its `JOIN`, or in a filter of your page.
+
 **Range (`between`).** `.WithRangeFilter()` on a numeric or date column adds the `between` operator to the popover:
 two inputs (a date picker on date columns), both ends **included** and either one optional.
 
@@ -762,6 +818,9 @@ grouped from the UI.
   (`HttpContext.RequestServices`), so you can use your scoped `DbContext` or connection.
 - It is called **once per column and per request**, with every value, and **only** when that column has one of
   those filters. No filter, no call.
+- The same resolver labels the column's [value list](#-excel-style-filters-per-value-counts): in a `/values`
+  request, `ctx.Values` are the values of the list (never the blank one, never an empty list), also in a single
+  call.
 - It runs **after** the rows and totals queries, and resolvers run one after another: there are never two commands
   at once, so one shared connection per request is fine (Npgsql does not allow concurrent commands).
 - A value you leave out (the record is gone) keeps its raw text. A key that only differs in case (a Guid in a
@@ -924,7 +983,7 @@ Since a theme only compiles the classes the renderer emits, the themes ship **bu
 <div class="ng-detail">
   <section class="ng-detail-card">
     <h3 class="ng-detail-title">Routing</h3>
-    <dl class="ng-detail-fields"><dt>Route</dt><dd>+50422807778</dd><dt>PDD</dt><dd>20 ms</dd></dl>
+    <dl class="ng-detail-fields"><dt>Route</dt><dd>+12025550123</dd><dt>PDD</dt><dd>20 ms</dd></dl>
   </section>
   <section class="ng-detail-card">
     <h3 class="ng-detail-title">Legs (2)</h3>
@@ -980,6 +1039,41 @@ the parent through `postMessage`, as `{ type, ...detail }`.
 | `netgrid:bulk-action` | `{ grid, action, keys, count }` | A button of the bar is clicked |
 | `netgrid:selection` | `{ grid, keys, count }` | Every time the selection changes: ticking or unticking a row, "select all", clear, and (with the `Page` scope) the emptying on a change of page, sort, filters or search |
 | `netgrid:action` | `{ grid, action, key }` | A row's `Event` action (already existed) |
+| `netgrid:state` | `{ grid, query, filters, q, sort, page, pageSize, cursor, groupBy }` | Every time the grid changes state and rewrites the URL: a filter from a header, a chip removed, the search, the sort, another page or page size, grouping, hiding or reordering columns |
+
+**`netgrid:state`** is for the page that hosts the grid and has things that depend on its filters (a filter bar of
+its own, an export link, a total): instead of watching the URL, it listens to the event.
+
+```js
+document.addEventListener('netgrid:state', (e) => {
+  const { grid, query, filters } = e.detail;
+  if (grid !== 'calls') return;
+  exportLink.href = `/c/acme/grids/calls/export${query ? '?' + query : ''}`;
+  typeSelect.value = filters.find((f) => f.field === 'callTypeId')?.values?.[0] ?? '';
+});
+```
+
+| Field | Content |
+|---|---|
+| `grid` | The grid's id |
+| `query` | The grid's query as it stands in the URL, without the `?` and **without your page's own parameters** (`pageSize=25&sort=extension%3Aasc&filter=…`). It carries everything the grid writes to the URL, `cols`, `hide` and `expand` included, and nearly always `pageSize`: a grid with no filters, sort or search stands at `pageSize=25` |
+| `filters` | `[{ field, op, value, values? }]`. `value` is the filter's text as it goes in the URL; `values`, only for `in`, its elements already split |
+| `q` | The global search text (`''` when there is none) |
+| `sort` | `[{ field, dir }]`, in priority order |
+| `page` / `pageSize` | Page (grids with numbered pages) and page size |
+| `cursor` | Keyset grids: the page's opaque position (`''` on the first one) |
+| `groupBy` | The grouping fields |
+
+Hiding or reordering columns and expanding a group raise the event too, but have no field of their own: those
+changes show only in `query`.
+
+- **Once per change.** The grid's query is compared with the last one reported: loading the same view again (the
+  `netgrid:refresh` message, a retry) raises nothing.
+- **Not on the first render**, nor when htmx inserts the grid again: the page already knows the URL then.
+- **When.** Right as the URL is rewritten, before the `/rows` response arrives: `location.search` already matches
+  `query`, the rows do not yet. If the server refuses a cursor (`X-Grid-Cursor-Rejected`), a second event follows
+  with the corrected state.
+- Inside an iframe it reaches the parent as `{ type: 'netgrid:state', grid, query, … }`.
 
 ### Messages the grid accepts
 
@@ -1304,7 +1398,7 @@ you scroll down, and only the blocks near the viewport stay in the DOM.
 | `.AllowedOps(FilterOpSet)` | `All` | **Intersected** with what the type supports |
 | `.Comparer / .Parser / .SearchMatch` | built-ins | Reflection-free overrides |
 | `.Align / .WidthCss / .Visible` | `Start/–/true` | Presentation. A hidden column can still be filtered and names its chip |
-| `.FilterValueLabels(async (ctx, ct) => …)` | — | `raw → text` labels for the values of the active filters (chips); one call per column and request |
+| `.FilterValueLabels(async (ctx, ct) => …)` | — | `raw → text` labels for the values of the active filters (chips) and for the checklist's value list; one call per column and request |
 | `.Pinned() / .PinnedRight()` | — | Pins the column to the left / right edge |
 | `.DataType(...)` | inferred | `Text · Numeric · Date · Boolean · Enum · Unknown` |
 | `.ExcelFormat(numFmt)` | General | The column's number format in xlsx exports |
@@ -1361,7 +1455,7 @@ Compact symbols accepted in the query: `=` `!=` `>` `>=` `<` `<=` `~` (contains)
 | `format` | `xlsx` | `/export` only: `csv` (default) or `xlsx` |
 | `hide` | `email,city` | hidden columns (columns menu; validated, never hides them all) |
 | `cursor` | `eyJkIjoibiIs…` | keyset grids only: the opaque position the previous page returned; invalid = first page |
-| `search` | `bo` | `/values` only: filters the value list on the server (100 characters at most) |
+| `search` | `bo` | `/values` only: filters the value list on the server (100 characters at most). Looks in the label when the value has one |
 
 **Response** (`<tbody>` fragment + headers):
 
@@ -1550,7 +1644,7 @@ NetOpenGrid.slnx
 dotnet test
 ```
 
-**807 tests**: Domain (20) · Application (230) · Integration (302) · EFCore (211) · Npgsql (44).
+**846 tests**: Domain (20) · Application (230) · Integration (341) · EFCore (211) · Npgsql (44).
 
 Three of the EFCore ones exercise the keyset pager against a real PostgreSQL and only run when given one (they
 create and drop the table `nog_test_calls`); without the variable they are skipped:
@@ -1567,7 +1661,9 @@ NOG_TEST_POSTGRES="Host=localhost;Port=5432;Username=postgres;Password=…;Datab
   `GROUP BY` value-counts, grouping) and **result parity** against the in-memory pipeline.
 - **Integration**: real HTTP over `WebApplicationFactory` — sorting, filters (operator + `in`), search,
   rendered grouping, meta headers, deep-links (shell + `cols`), 404s, CSV export, i18n (ES shell),
-  embedded assets and JS-runtime health (anti-regression).
+  embedded assets and JS-runtime health (anti-regression). The client tests (`Client*Tests`) run the shipped
+  `netopengrid.js` inside a JavaScript engine (Jint) against the test server: which requests it sends, how it
+  rewrites the URL and which events it raises. The DOM, Alpine and htmx are stand-ins.
 
 ---
 
@@ -1621,6 +1717,7 @@ NOG_TEST_POSTGRES="Host=localhost;Port=5432;Username=postgres;Password=…;Datab
 - [x] Keyset paging in `EFCoreGridDataSource` (`WithKeysetPaging`): no `OFFSET`, no `COUNT`, a validated opaque cursor, an optional bounded count (1.7.0)
 - [x] Mounting under a route group with parameters and per-grid context parameters (`WithContextParameters`, `EFCoreGridDataSource<T>.ForRequest`), several mounts at once (1.7.0)
 - [x] Range filter (`WithRangeFilter`), `ILIKE` on PostgreSQL (`UseILike`), a bounded value list with server-side search, a per-column filter editor (`FilterEditor`), a format of its own for exports (`ExportFormat`) and the EF Core export as a single streamed query (1.7.0)
+- [x] Value list with a value and a label of its own (`GridValueCount.Label`, `FilterValueLabels` in the checklist too, search by label) and the `netgrid:state` event on every change of state (1.7.1)
 
 ### 🧪 Quality
 

@@ -18,6 +18,11 @@
     // builds its data URLs under /c/{tenant}/grids with it. Nothing in the query string can set it.
     var values = Request.ToGridRequestValues();
     var calls = await Services.GetRequiredKeyedService<IGridRuntime>("calls").RenderFragmentAsync(values, HttpContext.RequestAborted);
+
+    // The host bar above the grid. It is rendered from the URL like the grid is, and from then on it
+    // follows the grid through netgrid:state (wwwroot/strict/calls.js).
+    var exportBase = $"/c/{Uri.EscapeDataString(tenant)}/grids/calls/export";
+    var filterCount = Request.Query["filter"].Count;
 }
 @* A customer portal page: the grid is a fragment inside the host's own page (no iframe), under the same strict CSP as
    /strict, with htmx 2 and the Alpine CSP build the host already loads. *@
@@ -27,7 +32,8 @@
     <meta charset="utf-8" />
     <meta name="htmx-config" content='{"allowEval":false,"attributesToSettle":[],"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true,"scrollBehavior":"instant"}' />
     <title>Calls · @tenant · NetOpenGrid example</title>
-    <script src="/strict/strict.js?v=4"></script>
+    <script src="/strict/strict.js?v=5"></script>
+    <script src="/strict/calls.js?v=1" defer></script>
     <link rel="stylesheet" href="/_netgrid/css/netopengrid-grid.css?v=@EmbeddedGridAssets.Themes["grid"].Version" />
     <link rel="stylesheet" href="/strict/strict.css" />
     <script src="/strict/htmx-2.0.11.min.js" defer></script>
@@ -45,6 +51,22 @@
             <a href="/c/@other/calls">@other</a>
         }
     </p>
+    @* A simple host bar. It does not wrap history.replaceState to find out what the grid did: the grid tells it.
+       The links filter the "callTypeId" column by id; the grid shows the name in the chip and in the checklist. *@
+    <section class="calls-bar" data-calls-bar data-export-base="@exportBase">
+        <span class="calls-bar-title">Host bar</span>
+        <span data-calls-summary>@(filterCount == 0 ? "No filters" : filterCount == 1 ? "1 filter" : $"{filterCount} filters")</span>
+        <span>· state changes heard: <span data-calls-changes>0</span></span>
+        <a data-calls-export href="@(exportBase + Request.QueryString)" hx-boost="false">Export this view (CSV)</a>
+        <span class="calls-bar-links">
+            Type:
+            <a href="/c/@tenant/calls">all</a>
+            @foreach (var type in CallData.Types)
+            {
+                <a href="/c/@tenant/calls?filter=@Uri.EscapeDataString($"callTypeId:in:[\"{type.Id}\"]")">@type.Name</a>
+            }
+        </span>
+    </section>
     <section class="strict-grid">@(new HtmlString(calls))</section>
 </body>
 </html>

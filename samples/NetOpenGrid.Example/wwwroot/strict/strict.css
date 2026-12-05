@@ -2,3 +2,9 @@
 [x-cloak] { display: none !important; }
 body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; }
 .strict-grid { margin-bottom: 32px; }
+
+/* Host bar of Pages/Calls.cshtml (it listens to netgrid:state). */
+.calls-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 16px; padding: 10px 14px; border: 1px solid #d4d4d8; border-radius: 10px; background: #fafafa; color: #27272a; font-size: 14px; }
+.calls-bar-title { font-weight: 600; }
+.calls-bar-links { margin-left: auto; }
+.calls-bar a { color: #1d4ed8; }
