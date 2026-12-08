@@ -11,31 +11,46 @@ namespace NetOpenGrid.Persistence;
 /// <c>source.GroupBy(x =&gt; 1).Select(g =&gt; new object[] { g.Sum(..), g.Average(..), .. })</c>,
 /// i.e. one <c>SELECT SUM(..), AVG(..), MIN(..), MAX(..)</c>. The projection only depends on the
 /// columns, so it is built once per data source and reused for every request.
+/// <see cref="GridAggregate.Count"/> is one <c>COUNT(*)</c> in that same SELECT, shared by every column
+/// that asks for it; it reads no column, so a column that only counts needs no expression selector.
 /// Integral columns are widened to <c>long?</c> so a SUM cannot overflow the column's own type;
 /// everything is nullable so an empty set yields NULLs instead of throwing.
 /// </summary>
 internal sealed class EFGridAggregateProjection<T>
 {
     private readonly (string Field, GridAggregate Function)[] _slots;
+    private readonly string[] _countFields;
     private readonly Expression<Func<IGrouping<int, T>, object?[]>> _projection;
     private readonly Expression<Func<T, int>> _constantKey = static _ => 1;
 
-    private EFGridAggregateProjection((string, GridAggregate)[] slots, Expression<Func<IGrouping<int, T>, object?[]>> projection)
+    private EFGridAggregateProjection(
+        (string, GridAggregate)[] slots,
+        string[] countFields,
+        Expression<Func<IGrouping<int, T>, object?[]>> projection)
     {
         _slots = slots;
+        _countFields = countFields;
         _projection = projection;
     }
 
-    /// <summary>Null when no column with an expression selector asks for aggregates.</summary>
+    /// <summary>Null when no column asks for an aggregate this projection can compute.</summary>
     public static EFGridAggregateProjection<T>? TryCreate(IReadOnlyList<GridColumn<T>> columns)
     {
         var group = Expression.Parameter(typeof(IGrouping<int, T>), "g");
         var slots = new List<(string, GridAggregate)>();
         var values = new List<Expression>();
+        var countFields = new List<string>();
 
         foreach (var column in columns)
         {
-            if (column.SelectorExpression is not { } selector)
+            if ((column.Aggregates & GridAggregate.Count) != 0)
+            {
+                countFields.Add(column.Field);
+            }
+
+            // Sum, Avg, Min and Max read the column; a column that only counts rows has nothing to convert.
+            var valueFunctions = column.Aggregates & ~GridAggregate.Count;
+            if (valueFunctions == GridAggregate.None || column.SelectorExpression is not { } selector)
             {
                 continue;
             }
@@ -44,7 +59,7 @@ internal sealed class EFGridAggregateProjection<T>
             var parameter = selector.Parameters[0];
             var element = Expression.Lambda(Expression.Convert(selector.Body, widened), parameter);
 
-            foreach (var function in column.Aggregates.Functions())
+            foreach (var function in valueFunctions.Functions())
             {
                 var method = function switch
                 {
@@ -59,6 +74,12 @@ internal sealed class EFGridAggregateProjection<T>
             }
         }
 
+        if (countFields.Count > 0)
+        {
+            // The last value of the row: g.LongCount(), translated to COUNT(*).
+            values.Add(Expression.Convert(Expression.Call(LongCount, group), typeof(object)));
+        }
+
         if (values.Count == 0)
         {
             return null;
@@ -67,7 +88,7 @@ internal sealed class EFGridAggregateProjection<T>
         var projection = Expression.Lambda<Func<IGrouping<int, T>, object?[]>>(
             Expression.NewArrayInit(typeof(object), values), group);
 
-        return new EFGridAggregateProjection<T>(slots.ToArray(), projection);
+        return new EFGridAggregateProjection<T>(slots.ToArray(), countFields.ToArray(), projection);
     }
 
     public async ValueTask<GridAggregates> ExecuteAsync(IQueryable<T> filtered, CancellationToken cancellationToken)
@@ -77,12 +98,12 @@ internal sealed class EFGridAggregateProjection<T>
             .Select(_projection)
             .FirstOrDefaultAsync(cancellationToken);
 
-        var byField = new Dictionary<string, (decimal? Sum, decimal? Avg, decimal? Min, decimal? Max)>(StringComparer.Ordinal);
+        var byField = new Dictionary<string, GridAggregateValues>(StringComparer.Ordinal);
         for (var i = 0; i < _slots.Length; i++)
         {
             var (field, function) = _slots[i];
             var value = ToDecimal(row?[i]);
-            var current = byField.GetValueOrDefault(field);
+            var current = byField.GetValueOrDefault(field) ?? NoValues;
 
             byField[field] = function switch
             {
@@ -93,11 +114,27 @@ internal sealed class EFGridAggregateProjection<T>
             };
         }
 
-        return new GridAggregates(byField.ToDictionary(
-            static kv => kv.Key,
-            static kv => new GridAggregateValues(kv.Value.Sum, kv.Value.Avg, kv.Value.Min, kv.Value.Max),
-            StringComparer.Ordinal));
+        if (_countFields.Length > 0)
+        {
+            // No row at all when the set is empty (GROUP BY a constant over nothing): no count, like the sums.
+            long? count = ToDecimal(row?[^1]) is { } counted and > 0 ? (long)counted : null;
+            foreach (var field in _countFields)
+            {
+                byField[field] = (byField.GetValueOrDefault(field) ?? NoValues) with { Count = count };
+            }
+        }
+
+        return new GridAggregates(byField);
     }
+
+    private static readonly GridAggregateValues NoValues = new(null, null, null, null);
+
+    /// <summary><c>Enumerable.LongCount&lt;T&gt;(IEnumerable&lt;T&gt;)</c>: the rows of the group.</summary>
+    private static readonly MethodInfo LongCount =
+        typeof(System.Linq.Enumerable)
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(static m => m.Name == nameof(System.Linq.Enumerable.LongCount) && m.GetParameters().Length == 1)
+            .MakeGenericMethod(typeof(T));
 
     private static Type WidenedType(Type type)
     {

@@ -12,6 +12,8 @@ public static class GridRequestValuesHttpExtensions
     /// path and its route values as <see cref="GridRequestValues.Context"/>. Route values are what
     /// routing matched in the path (<c>tenant</c> in <c>/c/{tenant}/calls</c>); nothing from the
     /// query string ever lands there, so a context parameter cannot be forged with <c>?tenant=…</c>.
+    /// It also carries the request's <c>Items</c> and whether the request is for the detail of a row
+    /// (the <c>X-NetGrid-Detail: true</c> header).
     /// </summary>
     public static GridRequestValues ToGridRequestValues(this HttpRequest request)
     {
@@ -43,11 +45,24 @@ public static class GridRequestValuesHttpExtensions
             values = new GridRequestValues(entries);
         }
 
-        values = values.WithServices(request.HttpContext.RequestServices).WithRequestPath(request.Path.Value);
+        values = values
+            .WithServices(request.HttpContext.RequestServices)
+            .WithRequestPath(request.Path.Value)
+            .WithItems(request.HttpContext.Items);
+
+        // The client asks for the detail of a row with this header: the grid in that fragment is not
+        // a page of its own (GridRequestValues.IsDetail).
+        if (string.Equals(request.Headers[DetailHeader], "true", StringComparison.OrdinalIgnoreCase))
+        {
+            values = values.AsDetail();
+        }
 
         var routeValues = request.RouteValues;
         return routeValues.Count == 0 ? values : values.WithContext(RouteContext(routeValues));
     }
+
+    /// <summary>Header of the request the client makes for the detail of a row.</summary>
+    public const string DetailHeader = "X-NetGrid-Detail";
 
     private static IEnumerable<KeyValuePair<string, string?>> RouteContext(RouteValueDictionary routeValues)
     {

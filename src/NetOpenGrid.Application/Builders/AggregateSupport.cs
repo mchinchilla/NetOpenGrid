@@ -50,13 +50,19 @@ internal static class AggregateSupport<TSource, TKey>
     /// <summary>
     /// Sum/Min/Max go back through the column's formatter (so "$1,234.00" stays "$..."), as does
     /// Avg on non-integral columns. Avg on an integral column would be truncated by that round-trip,
-    /// so it is printed with up to two decimals instead.
+    /// so it is printed with up to two decimals instead. Count is not a value of the column: null
+    /// leaves it to the renderer.
     /// </summary>
     public static Func<GridAggregate, decimal, string?> Formatter(Func<TKey, string?> columnFormatter)
     {
         var integral = IsIntegral;
         return (function, value) =>
         {
+            if (function == GridAggregate.Count)
+            {
+                return null;
+            }
+
             if (function == GridAggregate.Avg && integral)
             {
                 return Math.Round(value, 2).ToString("0.##", CultureInfo.InvariantCulture);

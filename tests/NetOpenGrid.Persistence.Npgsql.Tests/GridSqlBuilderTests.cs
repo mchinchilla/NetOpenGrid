@@ -459,6 +459,38 @@ public class GridSqlBuilderTests
     }
 
     [Fact]
+    public void Aggregate_Select_Counts_The_Rows_In_The_Same_Select()
+    {
+        var (sql, slots) = GridSqlBuilder.BuildAggregateSelect(Map(), "WHERE TRUE",
+        [
+            ("creditLimit", GridAggregate.Sum | GridAggregate.Count),
+            ("companyName", GridAggregate.Count)
+        ]);
+
+        // One SELECT; a slot per value, in the order of the SELECT list. An empty set counts NULL, like the sums.
+        Assert.StartsWith(
+            @"SELECT SUM(src.""CreditLimit"")::numeric, NULLIF(COUNT(*), 0)::numeric, NULLIF(COUNT(*), 0)::numeric FROM (SELECT p.code",
+            sql,
+            StringComparison.Ordinal);
+        Assert.Equal(
+            [("creditLimit", GridAggregate.Sum), ("creditLimit", GridAggregate.Count), ("companyName", GridAggregate.Count)],
+            slots);
+    }
+
+    [Fact]
+    public void Aggregate_Select_Counts_For_A_Column_That_Is_Not_In_The_Map()
+    {
+        // COUNT(*) reads no column, so a computed column the map does not know can still count rows.
+        var (sql, slots) = GridSqlBuilder.BuildAggregateSelect(Map(), "WHERE TRUE",
+        [
+            ("notMapped", GridAggregate.Sum | GridAggregate.Count)
+        ]);
+
+        Assert.StartsWith("SELECT NULLIF(COUNT(*), 0)::numeric FROM (", sql, StringComparison.Ordinal);
+        Assert.Equal([("notMapped", GridAggregate.Count)], slots);
+    }
+
+    [Fact]
     public void Aggregate_Select_Is_Empty_When_No_Mapped_Column_Asks_For_One()
     {
         var (sql, slots) = GridSqlBuilder.BuildAggregateSelect(Map(), "WHERE TRUE", [("notMapped", GridAggregate.Sum)]);

@@ -564,10 +564,14 @@ public sealed class EFCoreGridDataSource<T> :
         return new PageRequest(requested.Page < 1 ? 1 : requested.Page, pageSize).Normalized(options.MaxPageSize);
     }
 
+    /// <summary>Sum, Avg, Min and Max read the column in SQL; a count of rows (COUNT(*)) reads none.</summary>
+    private static bool NeedsValue(GridColumn<T> column) =>
+        column.HasAggregates && (column.Aggregates & ~GridAggregate.Count) != GridAggregate.None;
+
     private static void ValidateColumns(GridOptions<T> options)
     {
         var missing = options.Columns
-            .Where(static c => (c.IsSortable || c.IsFilterable || c.IsSearchable || c.HasAggregates) && c.SelectorExpression is null)
+            .Where(static c => (c.IsSortable || c.IsFilterable || c.IsSearchable || NeedsValue(c)) && c.SelectorExpression is null)
             .Select(static c => c.Field)
             .ToArray();
 

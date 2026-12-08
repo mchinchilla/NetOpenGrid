@@ -10,7 +10,9 @@ using NetOpenGrid.Domain.Columns;
 using NetOpenGrid.Domain.GridQuerying;
 using NetOpenGrid.Example.Samples;
 using NetOpenGrid.Infrastructure;
+using NetOpenGrid.Infrastructure.Binding;
 using NetOpenGrid.Infrastructure.Endpoints;
+using NetOpenGrid.Infrastructure.Runtime;
 using NetOpenGrid.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -28,6 +30,11 @@ keepAlive.Open();
 builder.Services.AddDbContext<ShopDb>(o => o.UseSqlite(shopDb));
 
 var usd = CultureInfo.GetCultureInfo("en-US");
+
+// The demo orders: the database is seeded with them below, and the summaries of Pages/Multi.cshtml
+// (top customers, top cities, totals by country) are computed from the same list.
+var seedOrders = OrderData.Create(5000);
+var countries = OrderSummaries.Countries(seedOrders);
 
 // JSON mode: options built up front, rows are JsonElement, selectors are property names.
 var currenciesOptions = new JsonGridOptionsBuilder()
@@ -249,6 +256,132 @@ builder.Services.AddNetOpenGrid(
             return request.Services.GetRequiredService<ShopDb>().Calls.AsNoTracking()
                 .Include(c => c.CallType)                // the name the "Type" cell shows
                 .Where(c => c.Tenant == tenant);
+        }))
+
+    // 5) Several grids in one page (Pages/Multi.cshtml). "products" and "orders" above are in it too.
+    //
+    //    Three "top 10" grids, one per tab. Each keeps its state under its own prefix
+    //    (?customers.sort=total:asc), so they do not step on each other or on the grids above; and
+    //    each waits to be seen: the page is rendered with a "Loading…" row in its place and no query,
+    //    and the rows are asked for when its tab is shown (or when the host sends netgrid:activate).
+    .AddGrid<CustomerTotal>("top-customers", options => options
+        .WithTitle("Top 10 customers")
+        .WithSubtitle("Deferred: loaded when its tab is shown")
+        .WithTheme("grid")
+        .WithDefaultPageSize(10)
+        .WithMinHeight("")
+        .WithUrlState(GridUrlState.Prefixed("customers"))
+        .WithDeferredLoad()
+        .AddColumn(c => c.Customer, c => c.Searchable())
+        .AddColumn(c => c.Orders, c => c.Align(ColumnAlign.End))
+        .AddColumn(c => c.Total, c => c
+            .Align(ColumnAlign.End)
+            .Format(v => v.ToString("C2", usd))),
+        (_, opts) => new InMemoryGridDataSource<CustomerTotal>(opts, OrderSummaries.TopCustomers(seedOrders)))
+
+    .AddGrid<CityTotal>("top-cities", options => options
+        .WithTitle("Top 10 cities")
+        .WithSubtitle("Deferred: loaded when its tab is shown")
+        .WithTheme("grid")
+        .WithDefaultPageSize(10)
+        .WithMinHeight("")
+        .WithUrlState(GridUrlState.Prefixed("cities"))
+        .WithDeferredLoad()
+        .AddColumn(c => c.City, c => c.Searchable())
+        .AddColumn(c => c.Country)
+        .AddColumn(c => c.Orders, c => c.Align(ColumnAlign.End))
+        .AddColumn(c => c.Total, c => c
+            .Align(ColumnAlign.End)
+            .Format(v => v.ToString("C2", usd))),
+        (_, opts) => new InMemoryGridDataSource<CityTotal>(opts, OrderSummaries.TopCities(seedOrders)))
+
+    .AddGrid<Product>("top-products", options => options
+        .WithTitle("Top 10 products by inventory value")
+        .WithSubtitle("Deferred: loaded when its tab is shown")
+        .WithTheme("grid")
+        .WithDefaultPageSize(10)
+        .WithMinHeight("")
+        .WithUrlState(GridUrlState.Prefixed("products10"))
+        .WithDeferredLoad()
+        .AddColumn("sku", p => p.Sku, c => c.Header("SKU"))
+        .AddColumn(p => p.Name, c => c.Searchable())
+        .AddColumn(p => p.Category)
+        .AddColumn("inventoryValue", p => p.Price * p.Stock, c => c
+            .Header("Inventory value")
+            .Align(ColumnAlign.End)
+            .Format(v => v.ToString("C0", usd))),
+        (_, opts) => new InMemoryGridDataSource<Product>(
+            opts,
+            ProductData.All.OrderByDescending(p => p.Price * p.Stock).Take(10).ToList()))
+
+    // Master and detail. The master: one row per country, with a count and totals under the table.
+    // Activating a row (its expander, a click, Enter) puts the fragment of its URL in the element of
+    // the page that the selector names; one row is active at a time, and the address keeps it
+    // (?countries.detail=…), so a reload opens the same country again.
+    .AddGrid<CountryTotal>("countries", options => options
+        .WithTitle("Orders by country")
+        .WithSubtitle("Master: a row opens its orders in the panel below")
+        .WithTheme("grid")
+        .WithDefaultPageSize(10)
+        .WithMinHeight("")
+        .WithUrlState(GridUrlState.Prefixed("countries"))
+        .WithRowKey(c => c.Country)
+        .WithAggregateRows(GridAggregateRows.Footer)
+        .AddColumn(c => c.Country, c => c
+            .Searchable()
+            .Aggregate(GridAggregate.Count))             // "Count 6": how many countries the filters leave
+        .AddColumn(c => c.Orders, c => c
+            .Align(ColumnAlign.End)
+            .Aggregate(GridAggregate.Sum))
+        .AddColumn(c => c.Items, c => c
+            .Align(ColumnAlign.End)
+            .Aggregate(GridAggregate.Sum))
+        .AddColumn(c => c.Total, c => c
+            .Align(ColumnAlign.End)
+            .Format(v => v.ToString("C2", usd))
+            .Aggregate(GridAggregate.Sum))
+        .WithRowDetail(c => $"/multi/countries/{Uri.EscapeDataString(c.Country)}/orders", "#country-orders"),
+        (_, opts) => new InMemoryGridDataSource<CountryTotal>(opts, countries))
+
+    // The detail: the orders of one country. A grid like any other, rendered as a fragment by
+    // GET /multi/countries/{country}/orders (below) and mounted under that route, from where it takes
+    // "country" as a context parameter. It pages by keyset and still shows its totals: the count and
+    // the sum under the table are computed over every filtered row, in SQL, without a cursor.
+    .AddGrid<Order>("lines", options => options
+        .WithTitle("Orders of the country")
+        .WithSubtitle("Detail: EF Core, keyset paging, totals in SQL")
+        .WithTheme("grid")
+        .WithDefaultPageSize(10)
+        .WithPageSizeChoices([10, 25, 50])
+        .WithMinHeight("")
+        .WithContextParameters("country")
+        .WithUrlState(GridUrlState.Prefixed("lines"))
+        .WithKeysetPaging(k => k
+            .Descending(o => o.PlacedOn)
+            .Descending(o => o.Id))
+        .WithAggregateRows(GridAggregateRows.Footer)
+        .AddColumn(o => o.Number, c => c
+            .Header("Order")
+            .Aggregate(GridAggregate.Count))
+        .AddColumn(o => o.Customer, c => c.Searchable())
+        .AddColumn(o => o.City)
+        .AddColumn(o => o.Status, c => c.RawCellHtml(o =>
+            $"<span class=\"badge badge-{WebUtility.HtmlEncode(o.Status)}\">{WebUtility.HtmlEncode(o.Status)}</span>"))
+        .AddColumn(o => o.Items, c => c
+            .Align(ColumnAlign.End)
+            .Aggregate(GridAggregate.Sum))
+        .AddColumn(o => o.Total, c => c
+            .Align(ColumnAlign.End)
+            .Format(v => v.ToString("C2", usd))
+            .ExcelFormat("\"$\"#,##0.00")
+            .Aggregate(GridAggregate.Sum))
+        .AddColumn(o => o.PlacedOn, c => c
+            .Format(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))),
+        (_, opts) => EFCoreGridDataSource<Order>.ForRequest(opts, request =>
+        {
+            var country = request["country"];
+            return request.Services.GetRequiredService<ShopDb>().Orders.AsNoTracking()
+                .Where(o => o.Country == country);
         }));
 
 var app = builder.Build();
@@ -257,7 +390,7 @@ using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<ShopDb>();
     db.Database.EnsureCreated();
-    db.Orders.AddRange(OrderData.Create(5000));
+    db.Orders.AddRange(seedOrders);
     db.CallTypes.AddRange(CallData.Types);
     db.Calls.AddRange(CallData.Create(40_000));
     db.SaveChanges();
@@ -268,7 +401,9 @@ const string strictCsp = "default-src 'self'; script-src 'self'; style-src 'self
     + "connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'; object-src 'none'";
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path.StartsWithSegments("/strict") || context.Request.Path.StartsWithSegments("/c"))
+    if (context.Request.Path.StartsWithSegments("/strict")
+        || context.Request.Path.StartsWithSegments("/c")
+        || context.Request.Path.StartsWithSegments("/multi"))
     {
         context.Response.Headers.ContentSecurityPolicy = strictCsp;
     }
@@ -285,7 +420,29 @@ app.MapNetOpenGrid();      // GET /netgrid/{id} · /rows · /values · /export �
 // builder it returns takes the portal's own authorization or endpoint filters, apart from the
 // mount above:  .RequireAuthorization("Portal").AddEndpointFilter<TenantAccessFilter>()
 app.MapGroup("/c/{tenant}").MapNetOpenGrid(o => o.Prefix = "/grids");
+
+// A third mount, for the detail grid of Pages/Multi.cshtml: GET /multi/countries/{country}/grids/lines/rows · …
+app.MapGroup("/multi/countries/{country}").MapNetOpenGrid(o => o.Prefix = "/grids");
 app.MapRazorPages();       // the host pages under Pages/
+
+// The detail of a row of the "countries" grid: the fragment of the "lines" grid for that country.
+// The master fetches it when a row is activated and puts it in #country-orders; the grid in it starts
+// there like one rendered with the page. ToGridRequestValues() carries the route's "country" (the
+// grid's context parameter) and knows the request is a detail, so the fragment is rendered without
+// the address of the page; the grid applies what the address has for it (?lines.sort=…) when it starts.
+app.MapGet("/multi/countries/{country}/orders", async (string country, HttpRequest request, IServiceProvider services) =>
+{
+    if (!countries.Any(c => c.Country == country))
+    {
+        return Results.NotFound();
+    }
+
+    var lines = await services.GetRequiredKeyedService<IGridRuntime>("lines")
+        .RenderFragmentAsync(request.ToGridRequestValues(), request.HttpContext.RequestAborted);
+    return Results.Content(
+        $"<h3 class=\"multi-detail-title\">Orders of {WebUtility.HtmlEncode(country)}</h3>{lines}",
+        "text/html; charset=utf-8");
+});
 
 // The toolbar's download button uses the built-in GET /netgrid/{id}/export (whole filtered dataset).
 // The floating selection bar POSTs the selected row keys ("ids") here; this part is up to your app.

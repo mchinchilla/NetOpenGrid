@@ -38,6 +38,8 @@ Sin virtual DOM. Sin reflexión en el hot path. Sin compilar expresiones por req
 - [EF Core (push-down a SQL)](#-ef-core-push-down-a-sql)
 - [Paginación keyset (tablas grandes)](#-paginación-keyset-tablas-grandes)
 - [Parámetros de contexto y montaje por ruta](#-parámetros-de-contexto-y-montaje-por-ruta)
+- [Varios grids en una página](#-varios-grids-en-una-página)
+- [Carga diferida](#-carga-diferida)
 - [Filtros tipo Excel (conteo por valor)](#-filtros-tipo-excel-conteo-por-valor)
 - [Chips de filtro: encabezados y etiquetas de valor](#️-chips-de-filtro-encabezados-de-columnas-solo-filtro-y-etiquetas-de-valor)
 - [Columnas fijadas, reordenables, redimensionables y ocultables](#-columnas-fijadas-reordenables-redimensionables-y-ocultables)
@@ -50,6 +52,7 @@ Sin virtual DOM. Sin reflexión en el hot path. Sin compilar expresiones por req
 - [Teclado y accesibilidad](#️-teclado-y-accesibilidad)
 - [Vistas guardadas](#-vistas-guardadas)
 - [Scroll virtual](#-scroll-virtual)
+- [Lo que no se combina](#-lo-que-no-se-combina)
 - [Referencia de configuración](#-referencia-de-configuración)
 - [Tipos de columna y operadores](#-tipos-de-columna-y-operadores)
 - [Contrato cliente ↔ servidor](#-contrato-cliente--servidor)
@@ -98,7 +101,7 @@ flowchart LR
 | | Búsqueda global | `q` con debounce, OR sobre columnas `Searchable` |
 | ↕️ **Orden** | Multi-sort estable | Shift-click, ties deterministas (array decorado), nulls primero |
 | 🗂️ **Agrupamiento** | Anidado hasta 3 niveles | `groupby` + `expand` en URL; headers con chevron y conteo; grupos se paginan |
-| ➕ **Agregados** | SUM · AVG · MIN · MAX | Totales arriba/abajo y subtotales por grupo, sobre todo el conjunto filtrado; push-down a SQL |
+| ➕ **Agregados** | SUM · AVG · MIN · MAX · COUNT | Totales arriba/abajo y subtotales por grupo, sobre todo el conjunto filtrado (también con keyset); push-down a SQL |
 | 📄 **Paginación** | Server-side | Clamp de `pageSize`, meta por headers, deep-linking total |
 | ☑️ **Selección** | Filas + export | Barra flotante, select-all, CSV de selección o del dataset filtrado completo |
 | | Acciones masivas | `AddBulkAction` + `RowSelectable`: botones propios en la barra que avisan a tu página (`netgrid:bulk-action`) |
@@ -108,6 +111,9 @@ flowchart LR
 | 🔌 **Self-contained** | Assets embebidos | JS + HTMX + Alpine dentro del ensamblado, servidos con `?v={sha}` inmutable |
 | 🖱️ **Filas** | Clicables + acciones | `WithRowLink` y `WithRowActions` (links y eventos `netgrid:action` para tu página) |
 | | Detalle expandible | `WithRowDetail`: el fragmento HTML se pide solo al expandir, una vez, y queda en caché |
+| | Maestro-detalle | `WithRowDetail(url, "#panel")`: la fila activa carga su detalle (otro grid) en un elemento de tu página |
+| 🧮 **Varios grids** | Estado por grid en la URL | `WithUrlState`: parámetros planos, con prefijo (`orders.sort=…`) o fuera de la URL; cada grid termina lo suyo al salir del DOM |
+| | Carga diferida | `WithDeferredLoad`: sin consulta al renderizar; las filas se piden cuando el grid se ve (pestañas, acordeones) |
 | 🔖 **Vistas** | Predefinidas + del usuario | `AddView(...)` en el servidor; cada usuario guarda las suyas en su navegador |
 | 🔗 **Deep links** | Estado en URL | `page·pageSize·sort·filter·q·groupby·expand·cols·hide` — comparte la vista exacta |
 | ♿ **A11y** | aria-labels localizados | Roles, `aria-sort`, `aria-expanded`, focus rings, `x-cloak` |
@@ -589,6 +595,7 @@ Sin `OFFSET` y sin `COUNT`. La página anterior es el mismo predicado al revés,
 | 🎟️ **Cursor** | Opaco (base64url de un JSON pequeño: dirección, firma del orden y de los filtros, valor de cada clave). Va en `cursor` de la query y vuelve en `X-Grid-Next-Cursor` / `X-Grid-Prev-Cursor`. Se valida: firma, número de valores y tipo de cada uno. Un cursor inválido, manipulado o hecho para otro orden u otros filtros **no es un error**: responde `200` con la primera página y `X-Grid-Cursor-Rejected: 1`. Nunca `500`. Lo mismo si la firma es buena y la base rechaza un valor (una fecha no UTC para un `timestamptz`, un texto con `\0`): la página se relee sin cursor. |
 | 🛡️ **Qué puede hacer un cursor falsificado** | Solo mover la posición **dentro** del resultado ya filtrado: el predicado del cursor se añade con `AND` detrás de tu `IQueryable` base y de los filtros, y sus valores viajan como parámetros. No salta filtros ni el `Where` de tenant. |
 | ♻️ **Cambio de filtro, búsqueda, orden o tamaño** | Vuelve a la primera página: el cliente descarta el cursor y, si le llega uno viejo (un enlace guardado), el servidor lo rechaza porque la firma ya no coincide. |
+| ➕ **Totales** | Los [agregados](#-agregados-sum--avg--min--max) del encabezado y del pie se calculan sobre **todo el conjunto filtrado**, igual en la primera página que en cualquier otra: la consulta de agregados lleva los filtros y no el cursor. Sirve para mostrar un conteo exacto y una suma sin `WithCountCap`: `c.Aggregate(GridAggregate.Count)`. Es una consulta más por página sobre todo lo filtrado; en una tabla muy grande, decláralos solo si los necesitas. |
 | 🚫 **Lo que no se combina** | Agrupamiento (`groupby` se ignora y el selector no se muestra: un grupo es un conteo de toda la tabla) y scroll virtual (error al construir). El export no pagina: ver [Export](#-export-server-side-csv-y-excel). |
 
 **Índice.** Para el orden declarado, el índice es el filtro fijo de tu consulta seguido de las claves, en
@@ -677,6 +684,88 @@ El ejemplo del repo lo tiene completo: `samples/NetOpenGrid.Example` → `/c/acm
 
 ---
 
+
+## 🧮 Varios grids en una página
+
+Una página puede tener los grids que haga falta: apilados, en pestañas, o uno como detalle de otro. Cada uno
+tiene su `id`, sus endpoints y su estado; lo único que comparten es la barra de direcciones, y ahí cada grid
+dice qué parte es suya.
+
+| `GridUrlState` | Qué lee y escribe en la URL | Para qué |
+|---|---|---|
+| `Root` (default) | Los parámetros planos: `page`, `pageSize`, `sort`, `filter`, `q`, `groupby`, `expand`, `cols`, `hide`, `cursor` | El grid principal de la página. Es lo que había antes: una página con un solo grid no cambia en nada |
+| `Prefixed("orders")` | Los mismos, con su prefijo y un punto: `orders.sort=total:desc`, `orders.filter=…` | Cada grid adicional. Los parámetros planos no los lee |
+| `None` | Nada | Un grid cuyo estado no hace falta compartir ni conservar al recargar. Ordena, filtra y pagina igual, en memoria |
+
+Se declara en el grid o en un render concreto (el del render gana):
+
+```csharp
+.AddGrid<Order>("orders", o => o.WithUrlState(GridUrlState.Prefixed("orders")) …)     // siempre
+```
+
+```cshtml
+@{
+    var values = Request.ToGridRequestValues();   // uno para toda la página
+    var products = await Runtime("products").RenderFragmentAsync(values);
+    var orders   = await Runtime("orders").RenderFragmentAsync(values.WithUrlState(GridUrlState.Prefixed("orders")));
+}
+<section>@(new HtmlString(products))</section>   @* ?sort=price:asc *@
+<section>@(new HtmlString(orders))</section>     @* ?orders.sort=total:desc&orders.filter=status:equals:pending *@
+```
+
+- **El prefijo** empieza por letra y sigue con letras, dígitos, `_` o `-` (32 como máximo). El separador es
+  siempre el punto. Un parámetro es de un grid solo si es exactamente `prefijo.nombre` con un nombre de la
+  lista: `orders.tab` sigue siendo de tu página.
+- **Los parámetros de tu página se conservan** (`?tab=2&orders.sort=…`): cada grid reescribe solo lo suyo.
+  Las peticiones `/rows`, `/values` y `/export` de un grid llevan sus parámetros sin prefijo. `/rows` lleva
+  además los de tu página, como siempre, sin el estado de los otros grids que haya en ella.
+- **`netgrid:state`** lleva `urlPrefix` (`"orders"`; `null` si el grid no tiene prefijo) y `query` sigue
+  siendo la query del grid sin prefijo, lista para pedir un export o un resumen con los mismos filtros.
+- **Dos grids con la misma clave** (dos en `Root`, o dos con el mismo prefijo) se pisan el orden y los filtros.
+  No es una excepción: el servidor lo dice con un error en el log al renderizar la página (cuando los grids se
+  renderizan con el mismo `Request.ToGridRequestValues()`) y el navegador con un `console.error`, y los dos
+  mensajes nombran los grids y el arreglo. Una página que ya tenía dos grids en línea los verá al pasar a 1.8.0:
+  dale un prefijo a uno.
+- **`localStorage`** (orden y ancho de columnas, columnas ocultas, vistas guardadas) va por `id` de grid, como
+  siempre.
+- **Cada grid termina lo suyo.** Cuando un grid sale del DOM (un swap de htmx, una pestaña que se reemplaza, el
+  panel de un maestro), cancela sus peticiones, suelta sus listeners y observers y deja libre su parte de la
+  URL; uno nuevo con el mismo `id` empieza limpio.
+
+La página `/multi` del [ejemplo](samples/NetOpenGrid.Example) junta todo: dos grids apilados, tres en pestañas
+con carga diferida y un maestro con su detalle, bajo una CSP estricta.
+
+---
+
+## ⏳ Carga diferida
+
+Un grid que no se ve al abrir la página (otra pestaña, un acordeón cerrado, el final de una página larga) no
+tiene por qué consultar nada todavía:
+
+```csharp
+.AddGrid<CustomerTotal>("top-customers", o => o
+    .WithUrlState(GridUrlState.Prefixed("customers"))
+    .WithDeferredLoad() …)
+
+// o solo en un render:  runtime.RenderFragmentAsync(values.WithDeferredLoad())
+```
+
+- **En el servidor** el grid se renderiza completo (barra, encabezados, paginador) con una fila «Cargando…»
+  en vez de datos, y **no llama a la fuente**: ni filas, ni conteo, ni agregados, ni etiquetas de filtros.
+- **En el navegador** un `IntersectionObserver` espera a que el grid se vea y entonces manda **una** petición
+  `/rows` con todo su estado: lo que la URL dice para él, el orden de columnas guardado y las columnas
+  ocultas. Sin `IntersectionObserver`, carga al iniciar.
+- **La primera carga no es un cambio**: no reescribe la URL ni dispara `netgrid:state`.
+- **Tu página puede adelantarla** con el mensaje `netgrid:activate` (`{ grid }`, o sin `grid` para todos):
+  `document.dispatchEvent(new CustomEvent('netgrid:activate', { detail: { grid: 'top-customers' } }))`.
+  Usar la barra del grid antes de que cargue (buscar, filtrar) también lo carga.
+- Mientras espera, `netgrid:refresh` no hace nada: no hay nada que refrescar, y cargará datos frescos al verse.
+- Si esa primera carga falla, el grid sigue en espera con su fila «Cargando…»: `netgrid:activate`, o usar su
+  barra, la vuelve a pedir. No reintenta solo.
+- Para pestañas basta con mostrar y ocultar tu propio panel (`hidden`): el grid se entera solo.
+- Texto localizado: `rows.loading`.
+
+---
 
 ## 📋 Filtros tipo Excel (conteo por valor)
 
@@ -964,6 +1053,78 @@ Comportamiento:
 - El fragmento es HTML de confianza, como `RawCellHtml`: escapa lo que venga del usuario.
 - Textos localizados: `detail.header`, `detail.toggle.aria`, `detail.loading`, `detail.error`, `detail.retry`.
 
+#### Maestro-detalle: el detalle en un panel de tu página
+
+Con un segundo argumento, el detalle no se abre debajo de la fila: va a un elemento de tu página, y hay **una
+fila activa** a la vez. Es el patrón de «resumen arriba, líneas abajo», y lo que va en el panel suele ser otro
+grid.
+
+```csharp
+// Maestro: una fila por país. El detalle va a #country-orders, un elemento de TU página.
+.AddGrid<CountryTotal>("countries", o => o
+    .WithUrlState(GridUrlState.Prefixed("countries"))
+    .WithRowKey(c => c.Country)
+    .AddColumn(c => c.Country, c => c.Aggregate(GridAggregate.Count))
+    .AddColumn(c => c.Total, c => c.Aggregate(GridAggregate.Sum))
+    .WithRowDetail(c => $"/countries/{Uri.EscapeDataString(c.Country)}/orders", "#country-orders"), …)
+
+// Detalle: un grid como cualquier otro. Toma "country" de la ruta bajo la que está montado.
+.AddGrid<Order>("lines", o => o
+    .WithMinHeight("")
+    .WithContextParameters("country")
+    .WithUrlState(GridUrlState.Prefixed("lines"))
+    .WithKeysetPaging(k => k.Descending(x => x.PlacedOn).Descending(x => x.Id))
+    .AddColumn(x => x.Number, c => c.Aggregate(GridAggregate.Count))
+    .AddColumn(x => x.Total, c => c.Aggregate(GridAggregate.Sum)),
+    (_, opts) => EFCoreGridDataSource<Order>.ForRequest(opts, request =>
+    {
+        var country = request["country"];
+        return request.Services.GetRequiredService<ShopDb>().Orders.Where(x => x.Country == country);
+    }))
+```
+
+```csharp
+app.MapGroup("/countries/{country}").MapNetOpenGrid(o => o.Prefix = "/grids");   // /countries/{country}/grids/lines/rows · …
+
+// El fragmento que el maestro pide al activar una fila
+app.MapGet("/countries/{country}/orders", async (HttpRequest request, IServiceProvider services) => Results.Content(
+    await services.GetRequiredKeyedService<IGridRuntime>("lines").RenderFragmentAsync(request.ToGridRequestValues()),
+    "text/html; charset=utf-8"));
+```
+
+```html
+<section>@countries</section>
+<section id="country-orders"></section>   <!-- la página lo renderiza vacío; el maestro lo llena -->
+```
+
+- **El destino** es un selector CSS de un elemento que tu página renderiza **fuera** del grid. Si no está, el
+  navegador lo dice con un `console.error` y la fila no se activa.
+- **Activar una fila** (su botón, un clic en la fila, el teclado) pide su fragmento y lo pone en el panel.
+  Activar otra lo reemplaza; activar la misma lo vacía. La fila activa lleva `data-detail-active` (los temas la
+  resaltan) y su botón `aria-expanded="true"`. Mientras carga, el panel lo dice; si falla, ofrece «Reintentar».
+- **Cambiar rápido de fila** cancela las peticiones anteriores: solo llega la última. Los fragmentos ya
+  vistos quedan en la misma caché de 50.
+- **El grid del detalle es un grid normal**: se inicia al entrar al panel y, cuando el panel se reemplaza o se
+  vacía, termina lo suyo (peticiones canceladas, parámetros fuera de la URL) antes de que llegue el siguiente.
+- **Contexto de ruta.** El detalle se monta bajo una ruta con el id del padre
+  ([parámetros de contexto](#-parámetros-de-contexto-y-montaje-por-ruta)): sus `/rows`, `/values` y `/export`
+  salen de ahí y no se le puede cambiar el padre desde la query. Ponle `WithMinHeight("")`.
+- **La URL recuerda la fila activa** en `detail` (bajo el prefijo del maestro: `countries.detail=…`), y el
+  estado del grid del detalle bajo el suyo (`lines.sort=…`): recargar o compartir el enlace abre lo mismo. La
+  petición del fragmento lleva `X-NetGrid-Detail: true`, y con eso `ToGridRequestValues()` renderiza el grid
+  del detalle sin la URL de la página; el grid aplica lo que la URL tiene para él al iniciar (una petición
+  `/rows`). Un grid de detalle sin `WithUrlState` queda fuera de la URL (`None`).
+- **Nunca se pide una URL que venga de la dirección.** Al cargar, `detail` solo se reabre si una fila que el
+  servidor renderizó tiene exactamente esa URL en su `data-detail`; lo que se pide es la URL de la fila. Si
+  ninguna la tiene (otro filtro, un enlace hecho a mano), el parámetro se quita sin pedir nada.
+- **Ordenar, filtrar o paginar el maestro** deja el panel como está y vuelve a marcar la fila activa si sigue
+  entre las filas. `netgrid:refresh` del maestro tampoco toca el panel (vacía la caché de fragmentos); sin
+  `grid`, el mensaje llega también al grid del detalle, que refresca sus filas sin perder su estado.
+- **`netgrid:detail`** sale en el root del maestro (y por `postMessage` desde un iframe) cada vez que el
+  usuario abre o cierra el detalle: `{ grid, url, key, open }`. `key` es la clave de la fila (`WithRowKey` o
+  `EnableRowSelection`; `null` si el grid no tiene). Al cambiar de fila sale un solo evento, el `open: true` de
+  la nueva. Reabrir desde la URL al cargar no lo dispara.
+
 Como el tema solo compila las clases que emite el renderer, los temas traen **bloques para armar el detalle**
 (funcionan en claro y oscuro, junto con los badges):
 
@@ -1036,7 +1197,7 @@ además con `postMessage` al padre, con `{ type, ...detail }`.
 | `netgrid:bulk-action` | `{ grid, action, keys, count }` | Clic en un botón de la barra |
 | `netgrid:selection` | `{ grid, keys, count }` | Cada vez que cambia la selección: marcar o desmarcar una fila, "seleccionar todo", limpiar, y (con alcance `Page`) el vaciado al cambiar de página, orden, filtros o búsqueda |
 | `netgrid:action` | `{ grid, action, key }` | Acción `Event` de una fila (ya existía) |
-| `netgrid:state` | `{ grid, query, filters, q, sort, page, pageSize, cursor, groupBy }` | Cada vez que el grid cambia de estado y reescribe la URL: un filtro desde el encabezado, un chip que se quita, la búsqueda, el orden, otra página o tamaño de página, agrupar, ocultar o reordenar columnas |
+| `netgrid:state` | `{ grid, urlPrefix, query, filters, q, sort, page, pageSize, cursor, groupBy }` | Cada vez que el grid cambia de estado y reescribe la URL: un filtro desde el encabezado, un chip que se quita, la búsqueda, el orden, otra página o tamaño de página, agrupar, ocultar o reordenar columnas |
 
 **`netgrid:state`** es para la página que aloja el grid y tiene cosas que dependen de sus filtros (una barra de
 filtros propia, un enlace de exportar, un total): en vez de vigilar la URL, escucha el evento.
@@ -1053,6 +1214,7 @@ document.addEventListener('netgrid:state', (e) => {
 | Campo | Contenido |
 |---|---|
 | `grid` | Id del grid |
+| `urlPrefix` | El prefijo del grid en la URL (`"orders"`), o `null` si no tiene: usa los parámetros planos o no usa la URL ([varios grids](#-varios-grids-en-una-página)) |
 | `query` | La query del grid tal como queda en la URL, sin `?` y **sin los parámetros de tu página** (`pageSize=25&sort=extension%3Aasc&filter=…`). Lleva todo lo que el grid escribe en la URL, también `cols`, `hide` y `expand`, y casi siempre `pageSize`: un grid sin filtros, orden ni búsqueda queda en `pageSize=25` |
 | `filters` | `[{ field, op, value, values? }]`. `value` es el texto del filtro como va en la URL; `values`, solo en `in`, sus elementos ya separados |
 | `q` | Texto de la búsqueda global (`''` si no hay) |
@@ -1071,6 +1233,8 @@ cambios se ven solo en `query`.
   coincide con `query`, las filas todavía no. Si el servidor rechaza un cursor (`X-Grid-Cursor-Rejected`), sale
   un segundo evento con el estado corregido.
 - Dentro de un iframe llega al padre como `{ type: 'netgrid:state', grid, query, … }`.
+- Un grid maestro avisa además la fila cuyo detalle se abre o se cierra con `netgrid:detail`
+  (`{ grid, url, key, open }`): ver [Maestro-detalle](#maestro-detalle-el-detalle-en-un-panel-de-tu-página).
 
 ### Mensajes que acepta el grid
 
@@ -1082,6 +1246,7 @@ Como evento DOM en el `document` del grid (`document.dispatchEvent(new CustomEve
 | `netgrid:clear-selection` | `{ grid }` | Se vacía (y se dispara `netgrid:selection` con `count: 0`) |
 | `netgrid:busy` | `{ grid, busy: true \| false }` | No se toca. Mientras `busy`, toda la barra queda deshabilitada (acciones, exportar y limpiar) |
 | `netgrid:refresh` | `{ grid, keepSelection? }` | Se conserva, quitando las claves que estaban a la vista y ya no están en las filas nuevas (borradas, o que dejaron de ser seleccionables). Con `keepSelection: false` se vacía |
+| `netgrid:activate` | `{ grid }` | No se toca. Carga ya un grid con [carga diferida](#-carga-diferida) que aún no se ha visto; en cualquier otro no hace nada |
 
 Mientras tu página trabaja, la barra **no** se bloquea sola: pide `busy: true` si lo necesitas.
 
@@ -1200,6 +1365,7 @@ builder.Services.AddNetOpenGrid(
 - El shell inyecta `__NETGRID__.locale` con el diccionario efectivo: Alpine renderiza chips,
   contadores y rangos con las mismas cadenas (fallbacks EN embebidos en el JS).
 - ~39 claves: `search.*`, `pager.*`, `records.*`, `range.*`, `filter.*`, `select.*`, `chips.*`, `ops.*`, `pin.aria`, `theme.aria`, `export.aria`.
+  Dos solo las usa el servidor: `agg.count` (la etiqueta del agregado `Count`) y `rows.loading` (la fila de un grid con carga diferida).
 - Varios idiomas en el mismo host: `loc.FollowCurrentUICulture = true` elige el preset por
   `CultureInfo.CurrentUICulture` en cada render (la cultura que fija `UseRequestLocalization`), y
   `loc.TextLocalizer = t => localizer[t]` traduce lo que escribiste tú: cabeceras, título,
@@ -1268,8 +1434,15 @@ Cada columna numérica declara sus funciones y el grid decide en qué filas most
 - **Motores:** in-memory y JSON calculan en memoria; **EF Core** y **Npgsql** hacen push-down de los totales
   a un solo `SELECT SUM(…), AVG(…), MIN(…), MAX(…)`. Los subtotales de grupo se calculan al armar el árbol de grupos.
 - Solo columnas numéricas: `.Aggregate(...)` sobre otro tipo falla al configurar el grid. En EF Core la columna
-  necesita el selector de expresión.
-- Etiquetas localizadas: `agg.sum`, `agg.avg`, `agg.min`, `agg.max`, `agg.total`, `agg.subtotal`.
+  necesita el selector de expresión. `Count` es la excepción: vale en cualquier columna.
+- **`GridAggregate.Count`** es el número de filas del conjunto filtrado (`COUNT(*)`, no los valores no nulos de
+  la columna): `c.Aggregate(GridAggregate.Count)` en la columna bajo la que quieras verlo, sola o junto a las
+  demás (`Sum | Count`). Se muestra como entero con separador de miles; `.AggregateFormat(...)` lo cambia. EF
+  Core y Npgsql lo calculan en el mismo `SELECT` que el resto. Una fuente propia lo devuelve en
+  `GridAggregateValues.Count`.
+- **Con paginación keyset** los totales son los de todo el conjunto filtrado, en cualquier página: ver
+  [Paginación keyset](#-paginación-keyset-tablas-grandes).
+- Etiquetas localizadas: `agg.sum`, `agg.avg`, `agg.min`, `agg.max`, `agg.count`, `agg.total`, `agg.subtotal`.
 
 ## ⌨️ Teclado y accesibilidad
 
@@ -1340,6 +1513,18 @@ bloques mientras bajas, y en el DOM solo quedan los bloques cerca de lo que ves.
 
 ---
 
+## 🚫 Lo que no se combina
+
+| Combinación | Qué pasa | Qué hacer |
+|---|---|---|
+| Paginación keyset con agrupamiento | `groupby` se ignora y el selector no se muestra: un grupo es un conteo de toda la tabla | Un grid con páginas numeradas para las vistas agrupadas |
+| Paginación keyset con scroll virtual | Error al construir el grid | Uno u otro |
+| Un grid dentro de la **fila** de detalle de otro grid (`WithRowDetail(url)`) | No está soportado: varias filas abiertas a la vez darían varios grids con el mismo `id` | [Maestro-detalle](#maestro-detalle-el-detalle-en-un-panel-de-tu-página): `WithRowDetail(url, target)` |
+| Varios detalles abiertos a la vez en el panel de un maestro | El panel muestra un detalle: activar otra fila lo reemplaza | El detalle en la fila (`WithRowDetail(url)`) para comparar varias, con HTML propio |
+| `Sum`, `Avg`, `Min` o `Max` en una columna no numérica | Error al configurar el grid | `Count` sí vale en cualquier columna |
+
+---
+
 ## 📚 Referencia de configuración
 
 ### `GridOptionsBuilder<T>`
@@ -1381,6 +1566,9 @@ bloques mientras bajas, y en el DOM solo quedan los bloques cerca de lo que ves.
 | `.WithRowLink(hrefFn, target?)` | — | Toda la fila es clicable |
 | `.WithRowEvent(name)` | — | El clic en la fila dispara `netgrid:action` (excluye `WithRowLink`) |
 | `.WithRowDetail(urlFn)` | — | Detalle expandible por fila, cargado bajo demanda desde `urlFn(fila)` |
+| `.WithRowDetail(urlFn, target)` | — | [Maestro-detalle](#maestro-detalle-el-detalle-en-un-panel-de-tu-página): el detalle de la fila activa va al elemento de tu página que selecciona `target` (`"#panel"`) |
+| `.WithUrlState(GridUrlState)` | `Root` | Qué parte de la URL es del grid: `Root` · `Prefixed("orders")` · `None` ([varios grids](#-varios-grids-en-una-página)). Por render: `values.WithUrlState(...)` |
+| `.WithDeferredLoad()` | off | [Carga diferida](#-carga-diferida): sin consulta al renderizar; las filas se piden cuando el grid se ve. Por render: `values.WithDeferredLoad()` |
 | `.WithRowActions(a => ...)` | — | Columna de acciones: `.Link(...)`, `.Event(...)`, `.Header(...)` |
 | `.WithNavLinks(...)` | `[]` | Navegación del shell |
 
@@ -1454,6 +1642,8 @@ Símbolos compactos aceptados en la query: `=` `!=` `>` `>=` `<` `<=` `~` (conta
 | `hide` | `email,city` | columnas ocultas (menú de columnas; validado, nunca oculta todas) |
 | `cursor` | `eyJkIjoibiIs…` | solo grids con paginación keyset: posición opaca que devolvió la página anterior; inválido = primera página |
 | `search` | `bo` | solo en `/values`: filtra la lista de valores en el servidor (máx. 100 caracteres). Busca en la etiqueta cuando el valor la tiene |
+| `<prefijo>.<param>` | `orders.sort=total:desc` | solo en la URL de la página: los mismos parámetros para un grid con `GridUrlState.Prefixed` ([varios grids](#-varios-grids-en-una-página)). A `/rows`, `/values` y `/export` llegan sin prefijo |
+| `detail` | `/countries/Peru/orders` | solo en la URL de la página de un grid [maestro](#maestro-detalle-el-detalle-en-un-panel-de-tu-página): la fila activa. Nunca viaja a los endpoints del grid |
 
 **Respuesta** (fragmento `<tbody>` + headers):
 
@@ -1470,6 +1660,16 @@ Símbolos compactos aceptados en la query: `=` `!=` `>` `>=` `<` `<=` `~` (conta
 | `X-Grid-Invalid-Filters` | Campos cuyo filtro no encuentra nada porque su valor no encaja en la columna (arreglo JSON); solo si hay alguno |
 | `X-Grid-Filter-Labels` | Etiquetas de los valores filtrados, JSON ASCII `{ campo: { crudo: etiqueta } }`; solo si hay alguna. `labels=0` en la query las omite |
 | `Cache-Control: no-store` | Siempre fresco |
+
+**Bloque de estado** (el `<template data-netgrid-state>` del shell y del fragmento). Tres
+claves nuevas, que solo se escriben cuando aplican: un grid en `Root`, sin carga diferida y que no es detalle
+escribe el mismo bloque que en 1.7.1.
+
+| Clave | Valor | Significado |
+|---|---|---|
+| `url` | `"none"` · `{ "prefix": "orders" }` | Modo de URL del grid; ausente = `Root` |
+| `deferred` | `true` | El servidor no pintó filas: el cliente las pide cuando el grid se ve |
+| `detached` | `true` | El grid se renderizó sin la URL de la página (es el detalle de una fila): aplica al iniciar lo que la URL tenga para él |
 
 🔗 **Deep links gratis**: el estado vive en la URL — comparte `?sort=salary:desc&filter=department:equals:design`
 y el grid abre exactamente así (el shell server-renderiza esa vista y Alpine la siembra).
@@ -1642,7 +1842,7 @@ NetOpenGrid.slnx
 dotnet test
 ```
 
-**846 tests**: Domain (20) · Application (230) · Integration (341) · EFCore (211) · Npgsql (44).
+**1044 tests**: Domain (20) · Application (261) · Integration (497) · EFCore (220) · Npgsql (46).
 
 Tres de EFCore prueban el paginador keyset contra un PostgreSQL real y solo corren si se les da uno
 (crean y borran la tabla `nog_test_calls`); sin la variable se omiten:
@@ -1716,6 +1916,7 @@ NOG_TEST_POSTGRES="Host=localhost;Port=5432;Username=postgres;Password=…;Datab
 - [x] Montaje bajo un grupo de rutas con parámetros y parámetros de contexto por grid (`WithContextParameters`, `EFCoreGridDataSource<T>.ForRequest`), varios montajes a la vez (1.7.0)
 - [x] Filtro de rango (`WithRangeFilter`), `ILIKE` en PostgreSQL (`UseILike`), lista de valores acotada con búsqueda en el servidor, editor de filtro por columna (`FilterEditor`), formato propio para el export (`ExportFormat`) y export de EF Core en una sola consulta en streaming (1.7.0)
 - [x] Lista de valores con valor y etiqueta distintos (`GridValueCount.Label`, `FilterValueLabels` también en el checklist, búsqueda por etiqueta) y evento `netgrid:state` en cada cambio de estado (1.7.1)
+- [x] Varios grids por página con estado propio en la URL (`WithUrlState`: `Root` · `Prefixed` · `None`), maestro-detalle en un panel (`WithRowDetail(url, target)`, `netgrid:detail`), carga diferida (`WithDeferredLoad`, `netgrid:activate`), totales con paginación keyset y `GridAggregate.Count` (1.8.0)
 
 ### 🧪 Calidad
 

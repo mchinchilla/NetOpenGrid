@@ -301,7 +301,7 @@ public class BulkActionsRenderingTests
     {
         var js = Js();
 
-        Assert.Contains("const HOST_EVENTS = ['netgrid:refresh', 'netgrid:clear-selection', 'netgrid:busy'];", js);
+        Assert.Contains("const HOST_EVENTS = ['netgrid:refresh', 'netgrid:clear-selection', 'netgrid:busy', 'netgrid:activate'];", js);
         // Tied to the component's lifetime (destroy aborts it): a host that swaps pages with htmx keeps no stale listener.
         Assert.Contains("document.addEventListener(type, (e) => onHostMessage(type, e.detail), { signal });", js);
         Assert.Contains("if (HOST_EVENTS.includes(e.data?.type)) onHostMessage(e.data.type, e.data);", js);

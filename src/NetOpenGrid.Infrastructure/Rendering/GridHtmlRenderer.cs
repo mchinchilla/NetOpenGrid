@@ -374,7 +374,7 @@ public sealed class GridHtmlRenderer<TItem>
 
             if (values.Get(function) is { } value)
             {
-                AppendEncoded(w, column.AggregateFormat?.Invoke(function, value) ?? value.ToString(CultureInfo.InvariantCulture));
+                AppendEncoded(w, column.AggregateFormat?.Invoke(function, value) ?? AggregateText(function, value));
             }
             else
             {
@@ -385,11 +385,20 @@ public sealed class GridHtmlRenderer<TItem>
         }
     }
 
+    /// <summary>
+    /// A value its column gave no text for. A count is a number of rows, so it never goes through the column's
+    /// format: a whole number with the thousands separator of the grid's language.
+    /// </summary>
+    private string AggregateText(GridAggregate function, decimal value) => function == GridAggregate.Count
+        ? value.ToString("N0", _locale.NumberCulture)
+        : value.ToString(CultureInfo.InvariantCulture);
+
     private static string AggregateKey(GridAggregate function) => function switch
     {
         GridAggregate.Sum => "sum",
         GridAggregate.Avg => "avg",
         GridAggregate.Min => "min",
+        GridAggregate.Count => "count",
         _ => "max"
     };
 
@@ -524,8 +533,8 @@ public sealed class GridHtmlRenderer<TItem>
         try
         {
             using var writer = new StringWriter(sb);
-            AppendGridRoot(writer, initialResult, ResolveColumns(render.ColumnOrder), render.Totals, render.HiddenFields, prefix);
-            AppendStateScript(writer, initialResult.Page, render.FilterLabels, render.InvalidFilters, prefix);
+            AppendGridRoot(writer, initialResult, ResolveColumns(render.ColumnOrder), render.Totals, render.HiddenFields, prefix, render.Deferred);
+            AppendStateScript(writer, initialResult.Page, render, prefix);
             return ValueTask.FromResult(sb.ToString());
         }
         finally
@@ -720,7 +729,7 @@ public sealed class GridHtmlRenderer<TItem>
         w.Write("</nav></div></header>");
     }
 
-    private void AppendGridRoot(TextWriter w, GridExecutionResult<TItem> initialResult, IReadOnlyList<GridColumn<TItem>> columns, GridAggregates? totals, IReadOnlySet<string>? hiddenFields, string routePrefix)
+    private void AppendGridRoot(TextWriter w, GridExecutionResult<TItem> initialResult, IReadOnlyList<GridColumn<TItem>> columns, GridAggregates? totals, IReadOnlySet<string>? hiddenFields, string routePrefix, bool deferred)
     {
         w.Write("<div id=\"");
         AppendEncoded(w, _options.Id);
@@ -735,11 +744,19 @@ public sealed class GridHtmlRenderer<TItem>
             w.Write(" data-selection-scope=\"page\"");
         }
 
+        // Master and detail: the element of the host page the detail of the active row goes to.
+        if (_options.HasRowDetail && _options.RowDetailTarget is { Length: > 0 } detailTarget)
+        {
+            w.Write(" data-detail-target=\"");
+            AppendEncoded(w, detailTarget);
+            w.Write('"');
+        }
+
         w.Write('>');
 
         AppendToolbar(w);
         AppendFilterChips(w);
-        AppendTableCard(w, initialResult, columns, totals, hiddenFields);
+        AppendTableCard(w, initialResult, columns, totals, hiddenFields, deferred);
         AppendPager(w);
 
         if (_options.EnableRowSelection && _options.RowKey is not null)
@@ -1069,7 +1086,7 @@ public sealed class GridHtmlRenderer<TItem>
         w.Write("</div>");
     }
 
-    private void AppendTableCard(TextWriter w, GridExecutionResult<TItem> initialResult, IReadOnlyList<GridColumn<TItem>> columns, GridAggregates? totals, IReadOnlySet<string>? hiddenFields)
+    private void AppendTableCard(TextWriter w, GridExecutionResult<TItem> initialResult, IReadOnlyList<GridColumn<TItem>> columns, GridAggregates? totals, IReadOnlySet<string>? hiddenFields, bool deferred)
     {
         w.Write("<div data-netgrid-card");
 
@@ -1105,7 +1122,14 @@ public sealed class GridHtmlRenderer<TItem>
         AppendEncoded(w, _options.Id);
         w.Write("-body\" @keydown=\"onBodyKeydown($event)\" @focusin=\"onBodyFocusIn($event)\" @click=\"onRowClick($event)\" @auxclick=\"onRowClick($event)\">");
 
-        AppendRows(w, initialResult.Page, BodyColumns(columns, hiddenFields), totals);
+        if (deferred)
+        {
+            AppendLoadingRow(w, BodyColumns(columns, hiddenFields));
+        }
+        else
+        {
+            AppendRows(w, initialResult.Page, BodyColumns(columns, hiddenFields), totals);
+        }
 
         w.Write("</tbody></table>");
         w.Write("</div>");
@@ -1536,6 +1560,26 @@ public sealed class GridHtmlRenderer<TItem>
         w.Write("</div>");
     }
 
+    /// <summary>
+    /// The body of a grid that loads when it is first seen: one status row, with the height an empty
+    /// grid reserves, so the page does not move when the rows arrive.
+    /// </summary>
+    private void AppendLoadingRow(TextWriter w, IReadOnlyList<GridColumn<TItem>> columns)
+    {
+        w.Write("<tr data-netgrid-loading><td colspan=\"");
+        w.Write(ColumnSpan(columns).ToString(CultureInfo.InvariantCulture));
+
+        if (_options.MinHeight.Length > 0)
+        {
+            w.Write("\" data-ng-height=\"");
+            AppendEncoded(w, _options.MinHeight);
+        }
+
+        w.Write("\" role=\"status\" class=\"px-4 py-12 text-center text-sm text-neutral-500 align-middle dark:text-neutral-400\">");
+        w.Write(L("rows.loading"));
+        w.Write("</td></tr>");
+    }
+
     private void AppendRows(TextWriter w, PageResult<TItem> page, IReadOnlyList<GridColumn<TItem>> columns, GridAggregates? totals)
     {
         if (page.Items.Count == 0)
@@ -1659,6 +1703,15 @@ public sealed class GridHtmlRenderer<TItem>
             w.Write(" data-detail=\"");
             AppendEncoded(w, detailUrl);
             w.Write('"');
+
+            // Master and detail: netgrid:detail names the row by the grid's row key, also a row the
+            // user cannot select (which has no data-id).
+            if (_options.RowDetailTarget is not null && _options.RowKey?.Invoke(item) is { } detailKey)
+            {
+                w.Write(" data-detail-key=\"");
+                AppendEncoded(w, detailKey);
+                w.Write('"');
+            }
         }
 
         w.Write('>');
@@ -1844,10 +1897,12 @@ public sealed class GridHtmlRenderer<TItem>
     private void AppendStateScript(
         TextWriter w,
         PageResult<TItem> page,
-        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? filterLabels,
-        IReadOnlyList<string>? invalidFilters,
+        GridRenderOptions<TItem> render,
         string routePrefix)
     {
+        var filterLabels = render.FilterLabels;
+        var invalidFilters = render.InvalidFilters;
+
         w.Write("<template data-netgrid-state=\"");
         w.Write(Encoder.Encode(_options.Id));
         w.Write("\">{\"id\":");
@@ -1933,6 +1988,31 @@ public sealed class GridHtmlRenderer<TItem>
             ? "{\"blockSize\":" + virtualConfig.BlockSize.ToString(CultureInfo.InvariantCulture) + "}"
             : "null");
 
+        // Where the grid keeps its state in the address, when it is not the plain parameters: a
+        // grid alone on its page says nothing here, as before.
+        if (render.UrlState.Mode == GridUrlStateMode.None)
+        {
+            w.Write(",\"url\":\"none\"");
+        }
+        else if (render.UrlState.Mode == GridUrlStateMode.Prefixed)
+        {
+            w.Write(",\"url\":{\"prefix\":");
+            AppendJsonString(w, render.UrlState.Prefix!);
+            w.Write('}');
+        }
+
+        // Rendered without the address of the page it will be on: the client applies what is there.
+        if (render.Detached)
+        {
+            w.Write(",\"detached\":true");
+        }
+
+        // No rows were loaded for this paint: the client asks for them when the grid is first seen.
+        if (render.Deferred)
+        {
+            w.Write(",\"deferred\":true");
+        }
+
         w.Write(",\"views\":[");
         for (var i = 0; i < _options.Views.Count; i++)
         {
@@ -1970,7 +2050,7 @@ public sealed class GridHtmlRenderer<TItem>
         }
 
         w.Write("],\"locale\":");
-        w.Write(JsonSerializer.Serialize(_locale.CurrentStrings, JsonOptions));
+        w.Write(JsonSerializer.Serialize(_locale.ClientStrings, JsonOptions));
 
         // The client (netopengrid.js) builds its fetch/navigation URLs from the server's actual
         // data-endpoint prefix instead of a hardcoded "/netgrid" literal.

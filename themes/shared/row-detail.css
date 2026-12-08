@@ -26,6 +26,16 @@
     @apply translate-x-0 -translate-y-px rotate-135;
   }
 
+  /* The row whose detail is shown in a panel of the page (WithRowDetail(url, target)): netopengrid.js
+     sets data-detail-active on it. Opaque on purpose: pinned cells stay over what scrolls under them. */
+  tr[data-detail-active] > td {
+    @apply bg-brand-50 dark:bg-neutral-800;
+  }
+
+  tr[data-detail-active] > td:first-child {
+    @apply shadow-[inset_3px_0_0_var(--color-brand-500)];
+  }
+
   .ng-detail-row > td {
     @apply border-b border-neutral-100 bg-neutral-50/70 p-0 dark:border-neutral-800/60 dark:bg-neutral-950/30;
   }

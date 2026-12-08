@@ -1,6 +1,9 @@
 namespace NetOpenGrid.Domain.Columns;
 
-/// <summary>Aggregate functions a numeric column can show. Combine with <c>|</c>.</summary>
+/// <summary>
+/// Aggregate functions a column can show. Combine with <c>|</c>. Sum, Avg, Min and Max need a numeric
+/// column; <see cref="Count"/> works on any.
+/// </summary>
 [Flags]
 public enum GridAggregate
 {
@@ -8,7 +11,13 @@ public enum GridAggregate
     Sum = 1,
     Avg = 2,
     Min = 4,
-    Max = 8
+    Max = 8,
+
+    /// <summary>
+    /// The number of rows of the filtered set (SQL's <c>COUNT(*)</c>): a row whose value in this column is
+    /// null counts too. On any column type.
+    /// </summary>
+    Count = 16
 }
 
 /// <summary>Where aggregate rows are rendered. Combine with <c>|</c>.</summary>
@@ -34,12 +43,13 @@ public enum GridAggregateRows
 
 public static class GridAggregateExtensions
 {
-    /// <summary>Individual functions in render order (Sum, Avg, Min, Max).</summary>
+    /// <summary>Individual functions in render order (Sum, Avg, Min, Max, Count).</summary>
     public static IEnumerable<GridAggregate> Functions(this GridAggregate aggregates)
     {
         if ((aggregates & GridAggregate.Sum) != 0) yield return GridAggregate.Sum;
         if ((aggregates & GridAggregate.Avg) != 0) yield return GridAggregate.Avg;
         if ((aggregates & GridAggregate.Min) != 0) yield return GridAggregate.Min;
         if ((aggregates & GridAggregate.Max) != 0) yield return GridAggregate.Max;
+        if ((aggregates & GridAggregate.Count) != 0) yield return GridAggregate.Count;
     }
 }

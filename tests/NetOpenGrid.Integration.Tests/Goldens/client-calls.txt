@@ -1,0 +1,175 @@
+{
+  "requests": [
+    "/netgrid/calls/rows?pageSize=10\u0026sort=site%3Aasc\u0026tab=open",
+    "/netgrid/calls/values?field=site\u0026pageSize=10\u0026sort=site%3Aasc",
+    "/netgrid/calls/rows?pageSize=10\u0026sort=site%3Aasc\u0026filter=site%3Ain%3A%5B%22La\u002BCeiba%22%5D\u0026tab=open",
+    "/netgrid/calls/rows?pageSize=10\u0026sort=site%3Aasc\u0026filter=site%3Ain%3A%5B%22La\u002BCeiba%22%5D\u0026q=ceiba\u0026tab=open",
+    "/netgrid/calls/rows?cursor=eyJkIjoibiIsIm8iOiJjLnNpdGU6YSxrLlN0YXJ0ZWRBdDpkLGsuSWQ6ZCwwO0YxMDAwRTBFMDk0MUUyRjUiLCJ2IjpbIkxhIENlaWJhIiwiNjM5MTMyNTc4NDAwMDAwMDAwOjAiLCI5MyJdfQ\u0026pageSize=10\u0026sort=site%3Aasc\u0026filter=site%3Ain%3A%5B%22La\u002BCeiba%22%5D\u0026q=ceiba\u0026tab=open",
+    "/netgrid/calls/rows?pageSize=20\u0026sort=site%3Aasc\u0026filter=site%3Ain%3A%5B%22La\u002BCeiba%22%5D\u0026q=ceiba\u0026tab=open",
+    "/netgrid/calls/rows?pageSize=20\u0026sort=site%3Aasc\u0026q=ceiba\u0026tab=open"
+  ],
+  "address": "?pageSize=20\u0026sort=site%3Aasc\u0026q=ceiba\u0026tab=open",
+  "exportedTo": "/netgrid/calls/export?pageSize=20\u0026sort=site%3Aasc\u0026q=ceiba\u0026format=xlsx",
+  "events": [
+    {
+      "type": "netgrid:state",
+      "detail": {
+        "grid": "calls",
+        "query": "pageSize=10\u0026sort=site%3Aasc",
+        "filters": [],
+        "q": "",
+        "sort": [
+          {
+            "field": "site",
+            "dir": "asc"
+          }
+        ],
+        "page": 1,
+        "pageSize": 10,
+        "cursor": "",
+        "groupBy": [],
+        "urlPrefix": null
+      }
+    },
+    {
+      "type": "netgrid:state",
+      "detail": {
+        "grid": "calls",
+        "query": "pageSize=10\u0026sort=site%3Aasc\u0026filter=site%3Ain%3A%5B%22La\u002BCeiba%22%5D",
+        "filters": [
+          {
+            "field": "site",
+            "op": "in",
+            "value": "[\u0022La Ceiba\u0022]",
+            "values": [
+              "La Ceiba"
+            ]
+          }
+        ],
+        "q": "",
+        "sort": [
+          {
+            "field": "site",
+            "dir": "asc"
+          }
+        ],
+        "page": 1,
+        "pageSize": 10,
+        "cursor": "",
+        "groupBy": [],
+        "urlPrefix": null
+      }
+    },
+    {
+      "type": "netgrid:state",
+      "detail": {
+        "grid": "calls",
+        "query": "pageSize=10\u0026sort=site%3Aasc\u0026filter=site%3Ain%3A%5B%22La\u002BCeiba%22%5D\u0026q=ceiba",
+        "filters": [
+          {
+            "field": "site",
+            "op": "in",
+            "value": "[\u0022La Ceiba\u0022]",
+            "values": [
+              "La Ceiba"
+            ]
+          }
+        ],
+        "q": "ceiba",
+        "sort": [
+          {
+            "field": "site",
+            "dir": "asc"
+          }
+        ],
+        "page": 1,
+        "pageSize": 10,
+        "cursor": "",
+        "groupBy": [],
+        "urlPrefix": null
+      }
+    },
+    {
+      "type": "netgrid:state",
+      "detail": {
+        "grid": "calls",
+        "query": "cursor=eyJkIjoibiIsIm8iOiJjLnNpdGU6YSxrLlN0YXJ0ZWRBdDpkLGsuSWQ6ZCwwO0YxMDAwRTBFMDk0MUUyRjUiLCJ2IjpbIkxhIENlaWJhIiwiNjM5MTMyNTc4NDAwMDAwMDAwOjAiLCI5MyJdfQ\u0026pageSize=10\u0026sort=site%3Aasc\u0026filter=site%3Ain%3A%5B%22La\u002BCeiba%22%5D\u0026q=ceiba",
+        "filters": [
+          {
+            "field": "site",
+            "op": "in",
+            "value": "[\u0022La Ceiba\u0022]",
+            "values": [
+              "La Ceiba"
+            ]
+          }
+        ],
+        "q": "ceiba",
+        "sort": [
+          {
+            "field": "site",
+            "dir": "asc"
+          }
+        ],
+        "page": 1,
+        "pageSize": 10,
+        "cursor": "eyJkIjoibiIsIm8iOiJjLnNpdGU6YSxrLlN0YXJ0ZWRBdDpkLGsuSWQ6ZCwwO0YxMDAwRTBFMDk0MUUyRjUiLCJ2IjpbIkxhIENlaWJhIiwiNjM5MTMyNTc4NDAwMDAwMDAwOjAiLCI5MyJdfQ",
+        "groupBy": [],
+        "urlPrefix": null
+      }
+    },
+    {
+      "type": "netgrid:state",
+      "detail": {
+        "grid": "calls",
+        "query": "pageSize=20\u0026sort=site%3Aasc\u0026filter=site%3Ain%3A%5B%22La\u002BCeiba%22%5D\u0026q=ceiba",
+        "filters": [
+          {
+            "field": "site",
+            "op": "in",
+            "value": "[\u0022La Ceiba\u0022]",
+            "values": [
+              "La Ceiba"
+            ]
+          }
+        ],
+        "q": "ceiba",
+        "sort": [
+          {
+            "field": "site",
+            "dir": "asc"
+          }
+        ],
+        "page": 1,
+        "pageSize": 20,
+        "cursor": "",
+        "groupBy": [],
+        "urlPrefix": null
+      }
+    },
+    {
+      "type": "netgrid:state",
+      "detail": {
+        "grid": "calls",
+        "query": "pageSize=20\u0026sort=site%3Aasc\u0026q=ceiba",
+        "filters": [],
+        "q": "ceiba",
+        "sort": [
+          {
+            "field": "site",
+            "dir": "asc"
+          }
+        ],
+        "page": 1,
+        "pageSize": 20,
+        "cursor": "",
+        "groupBy": [],
+        "urlPrefix": null
+      }
+    }
+  ],
+  "stored": {
+    "netgrid:views:calls": "[{\u0022name\u0022:\u0022mine\u0022,\u0022query\u0022:\u0022pageSize=20\u0026sort=site%3Aasc\u0026q=ceiba\u0022}]"
+  },
+  "errors": []
+}

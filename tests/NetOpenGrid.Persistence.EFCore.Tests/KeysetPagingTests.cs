@@ -528,4 +528,69 @@ public sealed class KeysetPagingTests : IDisposable
 
         return (forward, backward);
     }
+
+    // ---- totals with keyset paging -------------------------------------------------------------
+
+    private static GridOptions<Call> Totalled() =>
+        new GridOptionsBuilder<Call>()
+            .WithId("calls-totals")
+            .WithDefaultPageSize(10)
+            .WithKeysetPaging(static k => k.Descending(c => c.StartedAt).Descending(c => c.Id))
+            .WithAggregateRows(NetOpenGrid.Domain.Columns.GridAggregateRows.Footer)
+            .AddColumn(c => c.Id, c => c.Filterable(false))
+            .AddColumn(c => c.StartedAt)
+            .AddColumn(c => c.Destination, c => c.Aggregate(NetOpenGrid.Domain.Columns.GridAggregate.Count))
+            .AddColumn(c => c.Rings, c => c
+                .WithRangeFilter()
+                .Aggregate(NetOpenGrid.Domain.Columns.GridAggregate.Sum | NetOpenGrid.Domain.Columns.GridAggregate.Count))
+            .Build();
+
+    /// <summary>
+    /// The totals of a keyset grid are those of the filtered set: the same on every page, whatever the
+    /// cursor, and never the totals of the page.
+    /// </summary>
+    [Fact]
+    public async Task Totals_Are_The_Filtered_Set_On_Every_Page()
+    {
+        var source = _database.Source(Totalled());
+        var query = new GridQuery(
+            new PageRequest(1, 10), [], [new FilterDescriptor("rings", FilterOperator.GreaterThanOrEqual, "2")]);
+        var expected = _database.Rows.Where(c => c.Rings >= 2).ToArray();
+
+        var first = await source.LoadKeysetAsync(query);
+        var onSecond = query with { Cursor = first.Keyset!.NextCursor };
+        var second = await source.LoadKeysetAsync(onSecond);
+        var onFirstAgain = onSecond with { Cursor = second.Keyset!.PreviousCursor };
+
+        foreach (var q in new[] { query, onSecond, onFirstAgain })
+        {
+            var totals = (await source.GetAggregatesAsync(q)).For("rings")!;
+            Assert.Equal(expected.Sum(c => c.Rings), totals.Sum);
+            Assert.Equal(expected.Length, totals.Count);
+            Assert.Equal(expected.Length, (await source.GetAggregatesAsync(q)).For("destination")!.Count);
+        }
+
+        Assert.NotEqual(second.Items.Sum(c => c.Rings), expected.Sum(c => c.Rings));   // not the page's
+        Assert.True(expected.Length > second.Items.Count);
+    }
+
+    [Fact]
+    public async Task Aggregate_Query_Has_No_Cursor_Predicate()
+    {
+        var source = _database.Source(Totalled());
+        var query = new GridQuery(new PageRequest(1, 10), [], []);
+        var next = (await source.LoadKeysetAsync(query)).Keyset!.NextCursor;
+
+        _database.Commands.Clear();
+        await source.GetAggregatesAsync(query);
+        var withoutCursor = Assert.Single(_database.Commands);
+
+        _database.Commands.Clear();
+        await source.GetAggregatesAsync(query with { Cursor = next });
+        var withCursor = Assert.Single(_database.Commands);
+
+        Assert.Equal(withoutCursor, withCursor);                 // one aggregate query, the cursor nowhere in it
+        Assert.DoesNotContain("ORDER BY", withCursor, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("COUNT(*)", withCursor, StringComparison.OrdinalIgnoreCase);
+    }
 }

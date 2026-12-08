@@ -52,6 +52,9 @@ public sealed class GridOptionsBuilder<T>
     private string? _rowLinkTarget;
     private string? _rowEvent;
     private Func<T, string?>? _rowDetail;
+    private string? _rowDetailTarget;
+    private GridUrlState? _urlState;
+    private bool _deferredLoad;
     private IReadOnlyList<GridRowAction<T>> _rowActions = [];
     private string? _rowActionsHeader;
     private bool _rowActionsPinned;
@@ -365,6 +368,56 @@ public sealed class GridOptionsBuilder<T>
     {
         ArgumentNullException.ThrowIfNull(url);
         _rowDetail = url;
+        _rowDetailTarget = null;
+        return this;
+    }
+
+    /// <summary>
+    /// Master and detail: activating a row (its expander, a click on it, Enter) fetches the HTML
+    /// fragment at <paramref name="url"/> and puts it in the element of the host page that
+    /// <paramref name="target"/> selects (<c>"#order-lines"</c>), not in a row underneath. One row is
+    /// active at a time: activating another replaces the panel, activating the same one empties it.
+    /// The fragment is usually another grid, rendered by a host endpoint with
+    /// <c>runtime.RenderFragmentAsync(Request.ToGridRequestValues())</c>; a grid in it that the panel
+    /// replaces is torn down first. The active row is kept in the address as <c>detail</c> and raises
+    /// <c>netgrid:detail</c> on the grid.
+    /// </summary>
+    public GridOptionsBuilder<T> WithRowDetail(Func<T, string?> url, string target)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        ArgumentException.ThrowIfNullOrWhiteSpace(target);
+        _rowDetail = url;
+        _rowDetailTarget = target.Trim();
+        return this;
+    }
+
+    /// <summary>
+    /// Where the grid keeps its state (page, sort, filters, search, grouping, columns) in the address
+    /// of its page. A page with several grids gives each one but the first a prefix
+    /// (<c>GridUrlState.Prefixed("tops")</c> → <c>tops.page</c>, <c>tops.sort</c>…) or keeps it out of
+    /// the address (<c>GridUrlState.None</c>); two grids with the same key on one page overwrite each
+    /// other's parameters, which is logged as an error. Without this call the grid uses the plain
+    /// parameters on a page and nothing when it is the detail of a row. A page that composes grids it
+    /// does not own sets it per render instead: <c>GridRequestValues.WithUrlState(...)</c>.
+    /// </summary>
+    public GridOptionsBuilder<T> WithUrlState(GridUrlState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        _urlState = state;
+        return this;
+    }
+
+    /// <summary>
+    /// The grid loads its rows when it is first seen, not with the page: for a grid in a tab that is
+    /// not shown, in a closed section or far down the page. Its first paint asks the data source for
+    /// nothing (no rows, count, totals or labels) and shows one "Loading..." row; the client asks for
+    /// the rows, with whatever the address and the saved columns say, the first time the grid is on
+    /// screen, or when the host page sends <c>netgrid:activate</c>. Until then <c>netgrid:refresh</c>
+    /// does not load it. <c>GridRequestValues.WithDeferredLoad(...)</c> sets it for one render.
+    /// </summary>
+    public GridOptionsBuilder<T> WithDeferredLoad(bool deferred = true)
+    {
+        _deferredLoad = deferred;
         return this;
     }
 
@@ -515,6 +568,9 @@ public sealed class GridOptionsBuilder<T>
             RowLinkTarget = _rowLinkTarget,
             RowEvent = _rowEvent,
             RowDetail = _rowDetail,
+            RowDetailTarget = _rowDetailTarget,
+            UrlState = _urlState,
+            DeferredLoad = _deferredLoad,
             RowActions = _rowActions,
             RowActionsHeader = _rowActionsHeader,
             RowActionsPinned = _rowActionsPinned,

@@ -506,10 +506,15 @@ public sealed class GridRuntime<TItem> : IGridRuntime
             ? LoadTotalsAsync(result.Query, cancellationToken)
             : ValueTask.FromResult<GridAggregates?>(null);
 
+    /// <summary>
+    /// The totals of the filtered set: one aggregate query, the same for every page. With keyset paging the
+    /// cursor says where the page starts and nothing about the set, so it is taken out before asking: a source
+    /// never has to know to ignore it.
+    /// </summary>
     private async ValueTask<GridAggregates?> LoadTotalsAsync(GridQuery query, CancellationToken cancellationToken) =>
         _options.ShowsAggregates(GridAggregateRows.Header | GridAggregateRows.Footer) &&
         _dataSource is IGridAggregateSource<TItem> source
-            ? await source.GetAggregatesAsync(query, cancellationToken)
+            ? await source.GetAggregatesAsync(query.Cursor is null ? query : query with { Cursor = null }, cancellationToken)
             : null;
 
     /// <summary>
@@ -907,38 +912,183 @@ public sealed class GridRuntime<TItem> : IGridRuntime
         return (export.FileName, await reader.ReadToEndAsync(cancellationToken));
     }
 
-    public async ValueTask<string> RenderShellAsync(GridRequestValues values, CancellationToken cancellationToken = default)
+    /// <summary>The grid parameters a page's address carries, each under the grid's prefix when it has one.</summary>
+    private static readonly string[] AddressParameters =
+        ["page", "pageSize", "sort", "filter", "q", "groupby", "expand", "cols", "hide", "cursor"];
+
+    /// <summary>What one render of the shell or the fragment works with (see <see cref="ForRender"/>).</summary>
+    private readonly record struct RenderRequest(GridRequestValues Values, GridUrlState UrlState, bool Detached);
+
+    /// <summary>
+    /// The request as this grid reads it for a first paint, by where the grid keeps its state in the
+    /// address: the render's own choice (<see cref="GridRequestValues.UrlState"/>), else the grid's
+    /// (<see cref="GridOptions{T}.UrlState"/>), else the plain parameters on a page and nothing for
+    /// the detail of a row.
+    /// <list type="bullet">
+    /// <item>Root: the values as they came.</item>
+    /// <item>Prefixed: <c>tops.sort</c> becomes <c>sort</c>, and the plain parameters are another
+    /// grid's (or the host's): they are dropped.</item>
+    /// <item>None: no parameter of the request is the grid's.</item>
+    /// </list>
+    /// <c>embed</c> says how the page is shown, not the state of a grid: it is always read plain.
+    /// Only the shell and the fragment come through here; the data endpoints take plain parameters.
+    /// </summary>
+    private RenderRequest ForRender(GridRequestValues values)
     {
-        var normalization = Parse(values);
-        var result = await LoadPageAsync(normalization, cancellationToken);
-        // ?embed=1 lo pone la página anfitriona en el src del iframe; abierto a pelo, el grid
-        // sigue trayendo su propio cromo.
-        var embedded = values.Get("embed") is "1" or "true";
-        var totals = await LoadTotalsAsync(result, cancellationToken);
-        var labels = await ResolveRequestLabelsAsync(normalization.Query, values, cancellationToken);
-        return await _renderer.RenderShellAsync(result, RenderOptions(values, totals, labels, normalization), embedded, cancellationToken);
+        ArgumentNullException.ThrowIfNull(values);
+
+        var state = values.UrlState ?? _options.UrlState ?? (values.IsDetail ? GridUrlState.None : GridUrlState.Root);
+        NoteUrlKey(values, state);
+
+        if (state.Mode == GridUrlStateMode.Root)
+        {
+            return new RenderRequest(values, state, values.IsDetail);
+        }
+
+        var own = new List<KeyValuePair<string, IReadOnlyList<string>>>();
+        if (values.GetAll("embed") is { Count: > 0 } embed)
+        {
+            own.Add(new("embed", embed));
+        }
+
+        if (state.Mode == GridUrlStateMode.Prefixed)
+        {
+            var prefix = state.Prefix + GridUrlState.Separator;
+            foreach (var name in AddressParameters)
+            {
+                if (values.GetAll(prefix + name) is { Count: > 0 } all)
+                {
+                    own.Add(new(name, all));
+                }
+            }
+        }
+
+        // A detail asked for on its own request did not see the page's address; in None there is
+        // nothing in it for this grid anyway.
+        return new RenderRequest(values.WithValues(own), state, values.IsDetail && state.Mode != GridUrlStateMode.None);
     }
 
-    private Rendering.GridRenderOptions<TItem> RenderOptions(
-        GridRequestValues values,
-        GridAggregates? totals,
-        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> labels,
-        GridQueryNormalization normalization) => new()
+    /// <summary>
+    /// Two grids rendered for one request that keep their state in the same parameters would
+    /// overwrite each other's page, sort and filters in the address. It is reported, never thrown: the
+    /// page still renders, as it did before this was checked. Without the request's bag
+    /// (<see cref="GridRequestValues.Items"/>) nothing is noted.
+    /// </summary>
+    private void NoteUrlKey(GridRequestValues values, GridUrlState state)
+    {
+        if (values.Items is not { } items || state.Key is not { } key)
+        {
+            return;
+        }
+
+        if (!items.TryGetValue(GridUrlKeys.Item, out var noted) || noted is not Dictionary<string, string> keys)
+        {
+            keys = new Dictionary<string, string>(StringComparer.Ordinal);
+            items[GridUrlKeys.Item] = keys;
+        }
+
+        if (!keys.TryGetValue(key, out var first))
+        {
+            keys[key] = _options.Id;
+            return;
+        }
+
+        var where = key.Length == 0
+            ? "the plain parameters (page, sort, filter...)"
+            : $"the parameters under \"{key}\" ({key}.page, {key}.sort, {key}.filter...)";
+
+        if (string.Equals(first, _options.Id, StringComparison.Ordinal))
+        {
+            _logger?.LogError(
+                "Grid '{Grid}' is rendered twice for the same page: the two copies share one id, and both keep their state in {Parameters} " +
+                "of its address. An id names one grid of a document: render it once, or register the second one under another id.",
+                _options.Id,
+                where);
+            return;
+        }
+
+        _logger?.LogError(
+            "Grids '{First}' and '{Second}' are rendered for the same page and both keep their state in {Parameters} of its address: " +
+            "each overwrites the other's page, sort and filters. Give one of them a prefix of its own with " +
+            "WithUrlState(GridUrlState.Prefixed(\"...\")) on its builder, or with GridRequestValues.WithUrlState(...) for this render; " +
+            "GridUrlState.None keeps a grid out of the address.",
+            first,
+            _options.Id,
+            where);
+    }
+
+    public async ValueTask<string> RenderShellAsync(GridRequestValues values, CancellationToken cancellationToken = default)
+    {
+        var paint = await FirstPaintAsync(values, cancellationToken);
+        // ?embed=1 lo pone la página anfitriona en el src del iframe; abierto a pelo, el grid
+        // sigue trayendo su propio cromo.
+        var embedded = paint.Values.Get("embed") is "1" or "true";
+        return await _renderer.RenderShellAsync(paint.Result, paint.Options, embedded, cancellationToken);
+    }
+
+    public async ValueTask<string> RenderFragmentAsync(GridRequestValues values, CancellationToken cancellationToken = default)
+    {
+        var paint = await FirstPaintAsync(values, cancellationToken);
+        return await _renderer.RenderFragmentAsync(paint.Result, paint.Options, cancellationToken);
+    }
+
+    private readonly record struct FirstPaint(
+        GridRequestValues Values,
+        GridExecutionResult<TItem> Result,
+        Rendering.GridRenderOptions<TItem> Options);
+
+    /// <summary>
+    /// What the shell and the fragment paint first: the page of rows the request asks for, its totals
+    /// and the labels of its filters. A grid that loads when it is first seen
+    /// (<see cref="GridOptions{T}.DeferredLoad"/>, or <see cref="GridRequestValues.Deferred"/> for this
+    /// render) asks its source for none of that: the client will, with the same parameters.
+    /// </summary>
+    private async ValueTask<FirstPaint> FirstPaintAsync(GridRequestValues values, CancellationToken cancellationToken)
+    {
+        var render = ForRender(values);
+        values = render.Values;
+        var normalization = Parse(values);
+        var deferred = values.Deferred ?? _options.DeferredLoad;
+
+        GridExecutionResult<TItem> result;
+        GridAggregates? totals = null;
+        var labels = GridFilterLabels.None;
+
+        if (deferred)
+        {
+            result = DeferredResult(normalization.Query);
+        }
+        else
+        {
+            result = await LoadPageAsync(normalization, cancellationToken);
+            totals = await LoadTotalsAsync(result, cancellationToken);
+            labels = await ResolveRequestLabelsAsync(normalization.Query, values, cancellationToken);
+        }
+
+        return new FirstPaint(values, result, new Rendering.GridRenderOptions<TItem>
         {
             ColumnOrder = ResolveColumnOrder(values),
             Totals = totals,
             HiddenFields = ResolveHiddenFields(values),
             FilterLabels = labels,
             InvalidFilters = InvalidFields(normalization),
-            RoutePrefix = ResolveRoutePrefix(values)
-        };
-
-    public async ValueTask<string> RenderFragmentAsync(GridRequestValues values, CancellationToken cancellationToken = default)
-    {
-        var normalization = Parse(values);
-        var result = await LoadPageAsync(normalization, cancellationToken);
-        var totals = await LoadTotalsAsync(result, cancellationToken);
-        var labels = await ResolveRequestLabelsAsync(normalization.Query, values, cancellationToken);
-        return await _renderer.RenderFragmentAsync(result, RenderOptions(values, totals, labels, normalization), cancellationToken);
+            RoutePrefix = ResolveRoutePrefix(values),
+            UrlState = render.UrlState,
+            Detached = render.Detached,
+            Deferred = deferred
+        });
     }
+
+    /// <summary>The page of a grid whose rows were not asked for: nothing, and nothing known about how many there are.</summary>
+    private GridExecutionResult<TItem> DeferredResult(GridQuery query) =>
+        new(query, new PageResult<TItem>([], 0, PageRequest.FirstPage, query.Paging.PageSize)
+        {
+            Keyset = _options.Keyset is null ? null : new GridKeysetPage(false, false, null, null, GridKeysetCount.Unknown)
+        });
+}
+
+/// <summary>Where the grids of one request note the part of the address each one uses (<c>HttpContext.Items</c>).</summary>
+internal static class GridUrlKeys
+{
+    internal static readonly object Item = new();
 }

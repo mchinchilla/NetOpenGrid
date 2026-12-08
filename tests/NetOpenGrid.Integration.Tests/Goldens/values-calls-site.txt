@@ -1,0 +1,6 @@
+200
+Cache-Control: no-store
+Content-Length: 225
+Content-Type: application/json; charset=utf-8
+
+{"field":"site","totalDistinct":3,"limit":8,"hasMore":false,"hasCounts":true,"serverSearch":true,"search":"","values":[{"value":"La Ceiba","count":40},{"value":"San Pedro Sula","count":40},{"value":"Tegucigalpa","count":40}]}

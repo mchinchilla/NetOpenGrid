@@ -224,7 +224,7 @@ public sealed class NpgsqlGridDataSource<TRow>
         return GridGrouper<TRow>.Group(rows, query, _options);
     }
 
-    /// <summary>Grand totals over the filtered set: one SELECT SUM/AVG/MIN/MAX, pushed down.</summary>
+    /// <summary>Grand totals over the filtered set: one SELECT SUM/AVG/MIN/MAX/COUNT(*), pushed down.</summary>
     public async ValueTask<GridAggregates> GetAggregatesAsync(GridQuery query, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
@@ -255,6 +255,7 @@ public sealed class NpgsqlGridDataSource<TRow>
                 GridAggregate.Sum => current with { Sum = value },
                 GridAggregate.Avg => current with { Avg = value },
                 GridAggregate.Min => current with { Min = value },
+                GridAggregate.Count => current with { Count = value is { } rows ? (long)rows : null },
                 _ => current with { Max = value }
             };
         }

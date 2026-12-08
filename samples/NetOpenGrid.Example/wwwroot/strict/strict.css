@@ -8,3 +8,13 @@ body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; }
 .calls-bar-title { font-weight: 600; }
 .calls-bar-links { margin-left: auto; }
 .calls-bar a { color: #1d4ed8; }
+
+/* Pages/Multi.cshtml: the host's own tabs, the panel of the master grid, and the line that follows the grids. */
+[hidden] { display: none !important; }
+.multi-log { padding: 8px 12px; border: 1px solid #d4d4d8; border-radius: 10px; background: #fafafa; color: #27272a; font-size: 14px; }
+.multi-tabs { display: flex; gap: 4px; margin: 0 0 12px; border-bottom: 1px solid #d4d4d8; }
+.multi-tabs [role="tab"] { padding: 8px 14px; border: 0; border-bottom: 2px solid transparent; background: none; color: #3f3f46; font: inherit; cursor: pointer; }
+.multi-tabs [role="tab"][aria-selected="true"] { border-bottom-color: #1d4ed8; color: #1d4ed8; font-weight: 600; }
+.multi-panel { margin-bottom: 32px; }
+.multi-panel:empty::before { content: "No country selected."; display: block; padding: 20px; border: 1px dashed #a1a1aa; border-radius: 10px; color: #52525b; font-size: 14px; }
+.multi-detail-title { margin: 0 0 12px; font-size: 16px; }

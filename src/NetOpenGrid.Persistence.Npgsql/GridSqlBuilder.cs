@@ -438,10 +438,22 @@ public static class GridSqlBuilder
 
         foreach (var (field, functions) in columns)
         {
-            if (!map.Columns.TryGetValue(field, out var column)) continue;
+            var mapped = map.Columns.TryGetValue(field, out var column);
 
             foreach (var function in functions.Functions())
             {
+                if (function == GridAggregate.Count)
+                {
+                    // The rows of the filtered set. It reads no column, so the field need not be in the map;
+                    // NULL over an empty set, like the other functions. Repeated per column that asks for it
+                    // so each slot keeps its own place in the SELECT list: PostgreSQL computes it once.
+                    selects.Add("NULLIF(COUNT(*), 0)::numeric");
+                    slots.Add((field, function));
+                    continue;
+                }
+
+                if (!mapped) continue;
+
                 var sqlFunction = function switch
                 {
                     GridAggregate.Sum => "SUM",
@@ -450,7 +462,7 @@ public static class GridSqlBuilder
                     _ => "MAX"
                 };
 
-                selects.Add($@"{sqlFunction}(src.""{column.OutputAlias}"")::numeric");
+                selects.Add($@"{sqlFunction}(src.""{column!.OutputAlias}"")::numeric");
                 slots.Add((field, function));
             }
         }

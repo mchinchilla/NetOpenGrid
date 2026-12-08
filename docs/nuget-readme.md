@@ -194,7 +194,8 @@ ORDER BY c."StartedAt" DESC, c."Id" DESC LIMIT @p2
   answered with the first page (`200`, `X-Grid-Cursor-Rejected: 1`), never an error, and it can only move the
   position inside the already filtered query.
 - Changing a filter, the search, the sort or the page size goes back to the first page.
-- Not combined with grouping or virtual scroll.
+- Not combined with grouping or virtual scroll. Header and footer totals do work: they are computed over
+  the whole filtered set, without the cursor.
 
 ## Context parameters and mounting under a route
 
@@ -229,6 +230,16 @@ also call `app.MapNetOpenGridAssets()`.
   (`filter=startedAt:between:2026-01-01..2026-01-31`, both ends included, either one optional).
 - Keyset paging for large tables (`WithKeysetPaging`) and per-grid context parameters taken from the route
   (`WithContextParameters`), see above.
+- Several grids in one page: `WithUrlState(GridUrlState.Prefixed("orders"))` gives a grid its own part of the
+  URL (`orders.sort=…`), `GridUrlState.None` keeps it out. Each grid ends its own requests, listeners and
+  observers when it leaves the DOM. Two grids on the same parameters are reported in the log and the console.
+- Master-detail: `WithRowDetail(url, "#panel")` loads the detail of the active row (usually another grid,
+  mounted under the parent's route) into an element of your page, keeps the active row in the URL and raises
+  `netgrid:detail`.
+- Deferred load: `WithDeferredLoad()` renders the grid without querying and asks for the rows when it is seen
+  (tabs, accordions), or when the page sends `netgrid:activate`.
+- Aggregates: `SUM`, `AVG`, `MIN`, `MAX` and `COUNT` over the whole filtered set, pushed down to SQL, in
+  header, footer and group rows; they work with keyset paging too.
 - Global search with debounce, OR across `Searchable` columns.
 - Stable multi-sort (shift-click) with deterministic ties and nulls first.
 - Nested grouping up to 3 levels (`groupby=` + `expand=` in the URL). Groups are paged, not rows. Group

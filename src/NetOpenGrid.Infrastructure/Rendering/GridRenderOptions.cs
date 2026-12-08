@@ -1,3 +1,4 @@
+using NetOpenGrid.Application.Options;
 using NetOpenGrid.Domain.Columns;
 using NetOpenGrid.Domain.Results;
 
@@ -30,4 +31,22 @@ public sealed class GridRenderOptions<TItem>
     /// <c>NetOpenGridAssetOptions.RoutePrefix</c>.
     /// </summary>
     public string? RoutePrefix { get; init; }
+
+    /// <summary>
+    /// Where this grid keeps its state in the address of the page, as resolved for this render; the
+    /// client is told in the state block when it is not <see cref="GridUrlState.Root"/>.
+    /// </summary>
+    public GridUrlState UrlState { get; init; } = GridUrlState.Root;
+
+    /// <summary>
+    /// The render did not see the address of the page the grid will be on (it is the detail of a
+    /// row, asked for with a request of its own): the client applies what the address has for it.
+    /// </summary>
+    public bool Detached { get; init; }
+
+    /// <summary>
+    /// The grid loads its rows when it is first seen: the body is one "Loading..." row, whatever the
+    /// page result has, and the client is told in the state block.
+    /// </summary>
+    public bool Deferred { get; init; }
 }

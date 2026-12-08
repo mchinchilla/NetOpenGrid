@@ -1,0 +1,101 @@
+{
+  "requests": [
+    "/netgrid/tickets/rows?pageSize=25\u0026sort=status%3Aasc\u0026embed=1",
+    "/netgrid/tickets/rows?pageSize=25\u0026sort=status%3Aasc\u0026groupby=status\u0026embed=1",
+    "/netgrid/tickets/rows?pageSize=25\u0026sort=status%3Aasc\u0026groupby=status\u0026expand=open\u0026embed=1",
+    "/netgrid/tickets/rows?pageSize=25\u0026sort=status%3Aasc\u0026embed=1",
+    "/netgrid/tickets/values?field=status\u0026pageSize=25\u0026sort=status%3Aasc",
+    "/netgrid/tickets/rows?pageSize=25\u0026sort=status%3Aasc\u0026embed=1",
+    "/netgrid/tickets/rows?pageSize=25\u0026sort=status%3Aasc\u0026embed=1"
+  ],
+  "address": "?pageSize=25\u0026sort=status%3Aasc\u0026embed=1",
+  "exportedTo": "/netgrid/tickets/export?pageSize=25\u0026sort=status%3Aasc",
+  "events": [
+    {
+      "type": "netgrid:state",
+      "detail": {
+        "grid": "tickets",
+        "query": "pageSize=25\u0026sort=status%3Aasc",
+        "filters": [],
+        "q": "",
+        "sort": [
+          {
+            "field": "status",
+            "dir": "asc"
+          }
+        ],
+        "page": 1,
+        "pageSize": 25,
+        "cursor": "",
+        "groupBy": [],
+        "urlPrefix": null
+      }
+    },
+    {
+      "type": "netgrid:state",
+      "detail": {
+        "grid": "tickets",
+        "query": "pageSize=25\u0026sort=status%3Aasc\u0026groupby=status",
+        "filters": [],
+        "q": "",
+        "sort": [
+          {
+            "field": "status",
+            "dir": "asc"
+          }
+        ],
+        "page": 1,
+        "pageSize": 25,
+        "cursor": "",
+        "groupBy": [
+          "status"
+        ],
+        "urlPrefix": null
+      }
+    },
+    {
+      "type": "netgrid:state",
+      "detail": {
+        "grid": "tickets",
+        "query": "pageSize=25\u0026sort=status%3Aasc\u0026groupby=status\u0026expand=open",
+        "filters": [],
+        "q": "",
+        "sort": [
+          {
+            "field": "status",
+            "dir": "asc"
+          }
+        ],
+        "page": 1,
+        "pageSize": 25,
+        "cursor": "",
+        "groupBy": [
+          "status"
+        ],
+        "urlPrefix": null
+      }
+    },
+    {
+      "type": "netgrid:state",
+      "detail": {
+        "grid": "tickets",
+        "query": "pageSize=25\u0026sort=status%3Aasc",
+        "filters": [],
+        "q": "",
+        "sort": [
+          {
+            "field": "status",
+            "dir": "asc"
+          }
+        ],
+        "page": 1,
+        "pageSize": 25,
+        "cursor": "",
+        "groupBy": [],
+        "urlPrefix": null
+      }
+    }
+  ],
+  "stored": {},
+  "errors": []
+}

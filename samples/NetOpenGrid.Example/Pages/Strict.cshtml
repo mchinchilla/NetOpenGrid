@@ -1,5 +1,6 @@
 @page "/strict"
 @using Microsoft.AspNetCore.Html
+@using NetOpenGrid.Application.Options
 @using NetOpenGrid.Infrastructure.Binding
 @using NetOpenGrid.Infrastructure.Runtime
 @using NetOpenGrid.Infrastructure.Assets
@@ -8,7 +9,10 @@
     Layout = null;
     var values = Request.ToGridRequestValues();
     var products = await Services.GetRequiredKeyedService<IGridRuntime>("products").RenderFragmentAsync(values, HttpContext.RequestAborted);
-    var orders = await Services.GetRequiredKeyedService<IGridRuntime>("orders").RenderFragmentAsync(values, HttpContext.RequestAborted);
+    // Two grids in one page: one of them keeps the plain parameters (?sort=…), the other gets a prefix for this
+    // render (?orders.sort=…), so a sort or a filter of one is not read by the other.
+    var orders = await Services.GetRequiredKeyedService<IGridRuntime>("orders")
+        .RenderFragmentAsync(values.WithUrlState(GridUrlState.Prefixed("orders")), HttpContext.RequestAborted);
 }
 @* A host page under a strict CSP (script-src 'self'; style-src 'self'), htmx 2 with eval off and the Alpine CSP build:
    the grid fragments are rendered inline. Any CSP violation or Alpine CSP parser error shows up in the console. *@
@@ -18,7 +22,7 @@
     <meta charset="utf-8" />
     <meta name="htmx-config" content='{"allowEval":false,"attributesToSettle":[],"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true,"scrollBehavior":"instant"}' />
     <title>NetOpenGrid · strict CSP</title>
-    <script src="/strict/strict.js?v=4"></script>
+    <script src="/strict/strict.js?v=6"></script>
     <link rel="stylesheet" href="/_netgrid/css/netopengrid-grid.css?v=@EmbeddedGridAssets.Themes["grid"].Version" />
     <link rel="stylesheet" href="/strict/strict.css" />
     <script src="/strict/htmx-2.0.11.min.js" defer></script>
@@ -28,7 +32,7 @@
 </head>
 <body hx-boost="true">
     <h1>Strict CSP host</h1>
-    <p><a id="strict-again" href="/strict">Reload through htmx (boosted)</a></p>
+    <p><a id="strict-again" href="/strict">Reload through htmx (boosted)</a> · <a href="/multi">Several grids, tabs and master-detail</a></p>
     <section class="strict-grid">@(new HtmlString(products))</section>
     <section class="strict-grid">@(new HtmlString(orders))</section>
 </body>

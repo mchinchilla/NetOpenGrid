@@ -247,7 +247,8 @@ public sealed class GridColumnBuilder<TSource, TKey>
     /// <summary>
     /// Aggregate functions shown for this column in the grid's aggregate rows
     /// (see <c>WithAggregateRows</c>). Computed over the whole filtered set, not just the page.
-    /// Numeric columns only.
+    /// Sum, Avg, Min and Max need a numeric column; <see cref="GridAggregate.Count"/> (the rows of
+    /// the set) works on any.
     /// </summary>
     public GridColumnBuilder<TSource, TKey> Aggregate(GridAggregate functions)
     {
@@ -255,7 +256,10 @@ public sealed class GridColumnBuilder<TSource, TKey>
         return this;
     }
 
-    /// <summary>Custom display for aggregate results; defaults to the column's <see cref="Format"/>.</summary>
+    /// <summary>
+    /// Custom display for aggregate results; defaults to the column's <see cref="Format"/>, and for
+    /// <see cref="GridAggregate.Count"/> to a whole number with the thousands separator of the grid's language.
+    /// </summary>
     public GridColumnBuilder<TSource, TKey> AggregateFormat(Func<GridAggregate, decimal, string?> formatter)
     {
         ArgumentNullException.ThrowIfNull(formatter);
@@ -311,10 +315,12 @@ public sealed class GridColumnBuilder<TSource, TKey>
 
     internal GridColumn<TSource> Build()
     {
-        if (_aggregates != GridAggregate.None && !AggregateSupport<TSource, TKey>.IsNumeric)
+        var numeric = AggregateSupport<TSource, TKey>.IsNumeric;
+        if ((_aggregates & ~GridAggregate.Count) != GridAggregate.None && !numeric)
         {
             throw new GridConfigurationException(
-                $"Column '{_field}' is {typeof(TKey).Name}; Aggregate() needs a numeric column.");
+                $"Column '{_field}' is {typeof(TKey).Name}; Sum, Avg, Min and Max need a numeric column. " +
+                "Only GridAggregate.Count works on any column.");
         }
 
         var dataType = _dataType ?? InferDataType();
@@ -388,10 +394,10 @@ public sealed class GridColumnBuilder<TSource, TKey>
             ExportFormat = BuildExportFormat(),
             FilterEditor = _filterEditor,
             Aggregates = _aggregates,
-            AggregateValue = _aggregates == GridAggregate.None ? null : AggregateSupport<TSource, TKey>.ValueSelector(_selector),
+            AggregateValue = _aggregates == GridAggregate.None || !numeric ? null : AggregateSupport<TSource, TKey>.ValueSelector(_selector),
             AggregateFormat = _aggregates == GridAggregate.None
                 ? null
-                : _aggregateFormat ?? AggregateSupport<TSource, TKey>.Formatter(_formatter ?? DefaultValueFormatter<TKey>.Format)
+                : _aggregateFormat ?? (numeric ? AggregateSupport<TSource, TKey>.Formatter(_formatter ?? DefaultValueFormatter<TKey>.Format) : null)
         };
     }
 

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using NetOpenGrid.Application.DataSources;
+using NetOpenGrid.Application.Options;
 using NetOpenGrid.Domain.Columns;
 using NetOpenGrid.Infrastructure;
 using NetOpenGrid.Infrastructure.Endpoints;
@@ -113,6 +114,107 @@ public class RowDetailRenderingTests
         }
     }
 
+    // ---- Detail in a panel of the page (WithRowDetail(url, target)) ------------------------------------
+
+    [Fact]
+    public async Task A_Target_Is_Published_On_The_Root()
+    {
+        using var host = await BuildHostAsync();
+        var client = host.GetTestClient();
+
+        Assert.Contains(
+            "<div id=\"panel\" x-data=\"netgrid('panel')\" data-netgrid class=\"space-y-4\" data-selection-scope=\"page\" data-detail-target=\"#item-detail\"",
+            await client.GetStringAsync("/netgrid/panel"),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("data-detail-target", await client.GetStringAsync("/netgrid/items"), StringComparison.Ordinal);
+        Assert.DoesNotContain("data-detail-target", await client.GetStringAsync("/netgrid/plain"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_Target_Is_Encoded()
+    {
+        using var host = await BuildHostAsync();
+
+        Assert.Contains(
+            " data-detail-target=\"[data-panel=&quot;a&amp;b&quot;]\"",
+            await host.GetTestClient().GetStringAsync("/netgrid/odd"),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Rows_Are_The_Same_With_And_Without_A_Target()
+    {
+        using var host = await BuildHostAsync();
+        var client = host.GetTestClient();
+
+        // But for the key a master row carries for netgrid:detail.
+        var master = await client.GetStringAsync("/netgrid/panel/rows?sort=id");
+        Assert.Equal(
+            await client.GetStringAsync("/netgrid/items/rows?sort=id"),
+            System.Text.RegularExpressions.Regex.Replace(master, " data-detail-key=\"[^\"]*\"", string.Empty));
+    }
+
+    /// <summary>The row of a master says which row it is, for <c>netgrid:detail</c>: its key, when the grid has one.</summary>
+    [Fact]
+    public async Task A_Master_Row_Carries_Its_Key()
+    {
+        using var host = await BuildHostAsync();
+        var client = host.GetTestClient();
+
+        var keyed = await client.GetStringAsync("/netgrid/keyed/rows?sort=id");
+        Assert.Contains(" data-detail=\"/calls/a&amp;1/detail\" data-detail-key=\"k&lt;a&amp;1&gt;\"", keyed, StringComparison.Ordinal);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(keyed, "data-detail-key"));     // only the row that has a detail
+
+        // Only a master: the detail in a row raises no event, and a master without a key has nothing to say.
+        Assert.DoesNotContain("data-detail-key", await client.GetStringAsync("/netgrid/keyed-inline/rows?sort=id"), StringComparison.Ordinal);
+        Assert.DoesNotContain("data-detail-key", await client.GetStringAsync("/netgrid/odd/rows?sort=id"), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void An_Empty_Target_Is_Refused(string target)
+    {
+        Assert.ThrowsAny<ArgumentException>(() =>
+            new NetOpenGrid.Application.Builders.GridOptionsBuilder<Item>().WithRowDetail(i => i.Detail, target));
+        Assert.ThrowsAny<ArgumentException>(() =>
+            new NetOpenGrid.Application.Json.JsonGridOptionsBuilder().WithRowDetail(_ => "/x", target));
+    }
+
+    [Fact]
+    public void A_Target_Without_A_Url_Is_Refused()
+    {
+        Assert.Throws<ArgumentNullException>(() =>
+            new NetOpenGrid.Application.Builders.GridOptionsBuilder<Item>().WithRowDetail(null!, "#x"));
+        Assert.ThrowsAny<ArgumentException>(() =>
+            new NetOpenGrid.Application.Builders.GridOptionsBuilder<Item>().WithRowDetail(i => i.Detail, null!));
+    }
+
+    [Fact]
+    public void The_Json_Builder_Takes_A_Target_Too()
+    {
+        var options = new NetOpenGrid.Application.Json.JsonGridOptionsBuilder()
+            .WithId("j")
+            .AddColumn("id")
+            .WithRowDetail(_ => "/x", " #lines ")
+            .Build();
+
+        Assert.Equal("#lines", options.RowDetailTarget);
+        Assert.True(options.HasRowDetail);
+    }
+
+    [Theory]
+    [InlineData("grid")]
+    [InlineData("cobalt")]
+    [InlineData("midnight")]
+    public async Task Themes_Style_The_Active_Row(string theme)
+    {
+        using var host = await BuildHostAsync();
+        var css = await host.GetTestClient().GetStringAsync($"/_netgrid/css/netopengrid-{theme}.css");
+
+        Assert.Contains("tr[data-detail-active]", css, StringComparison.Ordinal);
+    }
+
     private static string[] Rows(string html) =>
         Regex.Matches(html, "<tr.*?</tr>", RegexOptions.Singleline).Select(m => m.Value).ToArray();
 
@@ -135,6 +237,30 @@ public class RowDetailRenderingTests
                             .WithAggregateRows(GridAggregateRows.Header)
                             .EnableRowSelection(i => i.Id)
                             .WithRowDetail(i => i.Detail),
+                            (_, opts) => new InMemoryGridDataSource<Item>(opts, Items))
+                        .AddGrid<Item>("panel", options => options
+                            .AddColumn("id", i => i.Id)
+                            .AddColumn("name", i => i.Name)
+                            .AddColumn("group", i => i.Group)
+                            .AddColumn("units", i => i.Units, c => c.Aggregate(GridAggregate.Sum))
+                            .WithAggregateRows(GridAggregateRows.Header)
+                            .EnableRowSelection(i => i.Id)
+                            .WithSelectionScope(GridSelectionScope.Page)
+                            .WithRowDetail(i => i.Detail, "#item-detail"),
+                            (_, opts) => new InMemoryGridDataSource<Item>(opts, Items))
+                        .AddGrid<Item>("keyed", options => options
+                            .AddColumn("id", i => i.Id)
+                            .WithRowKey(i => $"k<{i.Id}>")
+                            .WithRowDetail(i => i.Detail, "#item-detail"),
+                            (_, opts) => new InMemoryGridDataSource<Item>(opts, Items))
+                        .AddGrid<Item>("keyed-inline", options => options
+                            .AddColumn("id", i => i.Id)
+                            .WithRowKey(i => $"k<{i.Id}>")
+                            .WithRowDetail(i => i.Detail),
+                            (_, opts) => new InMemoryGridDataSource<Item>(opts, Items))
+                        .AddGrid<Item>("odd", options => options
+                            .AddColumn("id", i => i.Id)
+                            .WithRowDetail(i => i.Detail, "[data-panel=\"a&b\"]"),
                             (_, opts) => new InMemoryGridDataSource<Item>(opts, Items))
                         .AddGrid<Item>("plain", options => options
                             .AddColumn("id", i => i.Id),

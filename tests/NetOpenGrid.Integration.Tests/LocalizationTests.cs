@@ -269,4 +269,45 @@ public class LocalizationTests
         // Uncapped output is untouched.
         Assert.DoesNotContain("capped\":true", await Renderer(new NetOpenGridLocalizationOptions()).RenderShellAsync(EmptyResult()));
     }
+
+    /// <summary>
+    /// The texts only the server paints stay out of the block of strings the client gets: a grid that uses
+    /// none of them ships the same block it shipped before they existed.
+    /// </summary>
+    [Theory]
+    [InlineData("en", "Count", "Loading...")]
+    [InlineData("es", "Conteo", "Cargando...")]
+    public async Task State_Block_Locale_Has_No_Server_Only_Keys(string culture, string count, string loading)
+    {
+        var locale = new NetOpenGridLocalizationOptions().UseCulture(culture);
+        Assert.Equal(count, locale.Get("agg.count"));
+        Assert.Equal(loading, locale.Get("rows.loading"));
+
+        var html = await Renderer(locale).RenderShellAsync(EmptyResult());
+        var sent = GridState.Of(html, "loc").GetProperty("locale");
+
+        Assert.False(sent.TryGetProperty("agg.count", out _));
+        Assert.False(sent.TryGetProperty("rows.loading", out _));
+        Assert.Equal(locale.Get("agg.sum"), sent.GetProperty("agg.sum").GetString());   // the rest is all there
+        Assert.Equal(locale.CurrentStrings.Count - 2, sent.EnumerateObject().Count());
+    }
+
+    [Fact]
+    public async Task Server_Only_Keys_Stay_Out_When_Following_The_Request_Culture_With_Overrides()
+    {
+        var locale = new NetOpenGridLocalizationOptions { FollowCurrentUICulture = true }.Set("agg.count", "Rows");
+        var previous = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("es-HN");
+            Assert.Equal("Rows", locale.Get("agg.count"));
+            var html = await Renderer(locale).RenderShellAsync(EmptyResult());
+
+            Assert.False(GridState.Of(html, "loc").GetProperty("locale").TryGetProperty("agg.count", out _));
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previous;
+        }
+    }
 }

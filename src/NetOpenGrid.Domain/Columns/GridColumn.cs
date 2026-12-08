@@ -128,10 +128,20 @@ public sealed class GridColumn<T>
     /// <summary>Numeric value fed to in-memory aggregation; null values are skipped.</summary>
     public Func<T, decimal?>? AggregateValue { get; init; }
 
-    /// <summary>Formats an aggregate result for display (defaults to the column's own formatter).</summary>
+    /// <summary>
+    /// Formats an aggregate result for display (defaults to the column's own formatter). A null result
+    /// leaves the value to the renderer, which is what the default does with <see cref="GridAggregate.Count"/>:
+    /// a count is a number of rows, not a value of the column.
+    /// </summary>
     public Func<GridAggregate, decimal, string?>? AggregateFormat { get; init; }
 
-    public bool HasAggregates => Aggregates != GridAggregate.None && AggregateValue is not null;
+    /// <summary>
+    /// Whether the column shows something in the aggregate rows. A column that only counts rows
+    /// (<see cref="GridAggregate.Count"/>) needs no numeric value, so it has no <see cref="AggregateValue"/>.
+    /// </summary>
+    public bool HasAggregates =>
+        Aggregates != GridAggregate.None &&
+        (AggregateValue is not null || (Aggregates & GridAggregate.Count) != 0);
 
     /// <summary>Breakpoint below which this column is hidden (both header and cell). Default: never hidden.</summary>
     public ResponsiveBreakpoint HideBelow { get; init; } = ResponsiveBreakpoint.None;

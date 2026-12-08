@@ -263,12 +263,16 @@ public class ClientStateEventTests : IAsyncLifetime
     public async Task A_Grid_Started_Again_Does_Not_Announce_Its_First_Render()
     {
         // An htmx swap takes the grid away (destroy) and a new one starts on the next page.
-        using var grid = await ClientGrid.OpenAsync(_host.Client, "/page/calls", "calls");
-        grid.Run("await grid.sortBy('site');");
-        Assert.Single(grid.Events(StateEvent));
+        using var page = await ClientPage.OpenAsync(_host.Client, "/page/calls", ["calls"]);
+        var first = page.Grid("calls");
+        first.Run("await grid.sortBy('site');");
+        Assert.Single(first.Events(StateEvent));
 
-        grid.Run("grid.destroy(); __events.length = 0; window.location.search = '?filter=site:equals:La%20Ceiba'; __start();");
-        grid.RunTimers();
+        const string next = "/page/calls?filter=site:equals:La%20Ceiba";
+        first.Destroy();
+        page.Run("window.location.search = '?filter=site:equals:La%20Ceiba';");
+        var grid = page.Mount(await _host.Client.GetStringAsync(next), "calls");
+        page.RunTimers();
         Assert.Empty(grid.Events(StateEvent));
 
         grid.Run("await grid.clearFilter('site');");

@@ -136,6 +136,13 @@ public sealed class GridOptions<T>
     /// </summary>
     public Func<T, string?>? RowDetail { get; init; }
 
+    /// <summary>
+    /// CSS selector of the element of the host page that shows the detail (<c>"#order-lines"</c>).
+    /// With it the detail of a row is not a row underneath: activating a row puts its fragment in
+    /// that element, one row at a time (master and detail). Null: the detail expands under its row.
+    /// </summary>
+    public string? RowDetailTarget { get; init; }
+
     /// <summary>Links/buttons rendered in a trailing actions column.</summary>
     public IReadOnlyList<GridRowAction<T>> RowActions { get; init; } = [];
 
@@ -147,6 +154,20 @@ public sealed class GridOptions<T>
 
     public bool HasRowActions => RowActions.Count > 0;
     public bool HasRowDetail => RowDetail is not null;
+
+    /// <summary>
+    /// Where the grid keeps its state in the address of its page (see <see cref="GridUrlState"/>).
+    /// Null, the default: the plain parameters on a page, nothing when it is rendered as the detail of
+    /// a row. <c>GridRequestValues.WithUrlState</c> changes it for one render.
+    /// </summary>
+    public GridUrlState? UrlState { get; init; }
+
+    /// <summary>
+    /// The grid loads its rows when it is first seen, not with the page: its first paint asks the
+    /// data source for nothing (see <c>WithDeferredLoad</c>).
+    /// <c>GridRequestValues.WithDeferredLoad</c> changes it for one render.
+    /// </summary>
+    public bool DeferredLoad { get; init; }
     public IReadOnlyList<GridNavLink> NavLinks { get; init; } = [];
 
     private Dictionary<string, GridColumn<T>>? _columnIndex;

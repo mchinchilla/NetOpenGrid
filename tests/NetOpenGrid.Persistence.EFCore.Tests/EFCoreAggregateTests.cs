@@ -115,4 +115,107 @@ public sealed class EFCoreAggregateTests : IDisposable
 
         Assert.Equal(new GridAggregateValues(null, null, null, null), totals.For("price"));
     }
+
+    // ---- Count: COUNT(*) in the same SELECT ---------------------------------------------------
+
+    private static readonly GridOptions<EfProduct> Counted = new GridOptionsBuilder<EfProduct>()
+        .WithId("ef-counted")
+        .AddColumn(p => p.Name, c => c.Aggregate(GridAggregate.Count))
+        .AddColumn(p => p.Category)
+        .AddColumn(p => p.Price, c => c.Aggregate(GridAggregate.Sum | GridAggregate.Count))
+        .Build();
+
+    private EFCoreGridDataSource<EfProduct> CountedSource(TestDb? db = null) =>
+        new(Counted, _ => ValueTask.FromResult<IQueryable<EfProduct>>((db ?? _db).Products.AsNoTracking()));
+
+    [Fact]
+    public async Task Count_Travels_In_The_Same_Select_As_The_Sums()
+    {
+        var commands = new List<string>();
+        using var db = new TestDb(new DbContextOptionsBuilder<TestDb>()
+            .UseSqlite(_connection)
+            .LogTo(commands.Add, [RelationalEventId.CommandExecuted])
+            .Options);
+
+        var totals = await CountedSource(db).GetAggregatesAsync(Query());
+
+        var sql = Assert.Single(commands);
+        Assert.Contains("SUM(", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, Occurrences(sql, "COUNT(*)"));          // two columns ask for it; it is counted once
+        Assert.Equal(EfProductData.All.Count, totals.For("name")!.Count);
+        Assert.Equal(EfProductData.All.Count, totals.For("price")!.Count);
+        Assert.Equal(EfProductData.All.Sum(p => p.Price), totals.For("price")!.Sum);
+        Assert.Null(totals.For("name")!.Sum);
+    }
+
+    [Fact]
+    public async Task Count_Follows_The_Filter()
+    {
+        var query = Query(new FilterDescriptor("category", FilterOperator.Equals, "Home"));
+
+        var totals = await CountedSource().GetAggregatesAsync(query);
+
+        Assert.Equal(EfProductData.All.Count(p => p.Category == "Home"), totals.For("name")!.Count);
+    }
+
+    [Fact]
+    public async Task Count_Matches_The_In_Memory_Source()
+    {
+        var query = Query(new FilterDescriptor("price", FilterOperator.GreaterThan, "50"));
+
+        var sql = await CountedSource().GetAggregatesAsync(query);
+        var memory = await new InMemoryGridDataSource<EfProduct>(Counted, EfProductData.All).GetAggregatesAsync(query);
+
+        Assert.Equal(memory.For("name"), sql.For("name"));
+        Assert.Equal(memory.For("price"), sql.For("price"));
+    }
+
+    [Fact]
+    public async Task Empty_Set_Has_No_Count()
+    {
+        var totals = await CountedSource().GetAggregatesAsync(Query(new FilterDescriptor("category", FilterOperator.Equals, "Nope")));
+
+        Assert.Null(totals.For("name")!.Count);                 // like the sums: nothing to show
+        Assert.Null(totals.For("price")!.Count);
+        Assert.Null(totals.For("price")!.Sum);
+    }
+
+    [Fact]
+    public async Task Count_Only_Column_Needs_No_Selector_Expression()
+    {
+        // A computed column (a delegate, nothing SQL can translate) that only counts rows.
+        var options = new GridOptionsBuilder<EfProduct>()
+            .WithId("ef-count-only")
+            .AddColumn(p => p.Category)
+            .AddColumn("label", p => p.Name.ToUpperInvariant(), c => c
+                .Sortable(false)
+                .Filterable(false)
+                .Searchable(false)                             // text is searched by default, and that needs SQL
+                .Aggregate(GridAggregate.Count))
+            .Build();
+        var source = new EFCoreGridDataSource<EfProduct>(options, _ => ValueTask.FromResult<IQueryable<EfProduct>>(_db.Products.AsNoTracking()));
+
+        var totals = await source.GetAggregatesAsync(Query());
+
+        Assert.Equal(EfProductData.All.Count, totals.For("label")!.Count);
+    }
+
+    [Fact]
+    public void A_Sum_Still_Needs_A_Selector_Expression()
+    {
+        var options = new GridOptionsBuilder<EfProduct>()
+            .WithId("ef-sum-delegate")
+            .AddColumn("double", p => p.Price * 2, c => c
+                .Sortable(false)
+                .Filterable(false)
+                .Aggregate(GridAggregate.Sum | GridAggregate.Count))
+            .Build();
+
+        var error = Assert.Throws<NetOpenGrid.Domain.GridConfigurationException>(() =>
+            new EFCoreGridDataSource<EfProduct>(options, _ => ValueTask.FromResult<IQueryable<EfProduct>>(_db.Products.AsNoTracking())));
+        Assert.Contains("double", error.Message, StringComparison.Ordinal);
+    }
+
+    private static int Occurrences(string text, string value) =>
+        (text.Length - text.Replace(value, string.Empty, StringComparison.OrdinalIgnoreCase).Length) / value.Length;
 }

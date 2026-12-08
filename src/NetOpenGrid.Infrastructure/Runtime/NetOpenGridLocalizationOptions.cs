@@ -76,6 +76,40 @@ public sealed class NetOpenGridLocalizationOptions
         }
     }
 
+    /// <summary>
+    /// Texts only the server paints. They are left out of the strings the client gets, so the state block of a
+    /// grid that uses none of them is the one it was before these keys existed.
+    /// </summary>
+    private static readonly HashSet<string> ServerOnlyKeys = new(StringComparer.Ordinal) { "agg.count", "rows.loading" };
+
+    /// <summary>The strings of this render that netopengrid.js uses: <see cref="CurrentStrings"/> without the server-only ones, in the same order.</summary>
+    internal IReadOnlyDictionary<string, string> ClientStrings
+    {
+        get
+        {
+            var current = CurrentStrings;
+            var client = new Dictionary<string, string>(current.Count, StringComparer.Ordinal);
+            foreach (var (key, value) in current)
+            {
+                if (!ServerOnlyKeys.Contains(key))
+                {
+                    client.Add(key, value);
+                }
+            }
+
+            return client;
+        }
+    }
+
+    /// <summary>
+    /// The culture a number the grid itself writes is formatted with (a row count): the request's when following
+    /// it and it has a preset, else the configured preset's.
+    /// </summary>
+    internal CultureInfo NumberCulture =>
+        FollowCurrentUICulture && Presets.ContainsKey(CultureInfo.CurrentUICulture.TwoLetterISOLanguageName)
+            ? CultureInfo.CurrentUICulture
+            : CultureInfo.GetCultureInfo(_configuredCulture);
+
     /// <summary>A UI string for this render (see <see cref="CurrentStrings"/>).</summary>
     public string Get(string key) => CurrentStrings.GetValueOrDefault(key, key);
 
@@ -168,6 +202,7 @@ public sealed class NetOpenGridLocalizationOptions
             ["agg.avg"] = "Avg",
             ["agg.min"] = "Min",
             ["agg.max"] = "Max",
+            ["agg.count"] = "Count",
             ["agg.total"] = "Total",
             ["agg.subtotal"] = "Subtotal",
             ["columns.aria"] = "Show or hide columns",
@@ -177,6 +212,7 @@ public sealed class NetOpenGridLocalizationOptions
             ["detail.header"] = "Detail",
             ["detail.toggle.aria"] = "Show or hide detail",
             ["detail.loading"] = "Loading...",
+            ["rows.loading"] = "Loading...",
             ["detail.error"] = "Could not load the detail.",
             ["detail.retry"] = "Retry",
             ["views.aria"] = "Saved views",
@@ -263,6 +299,7 @@ public sealed class NetOpenGridLocalizationOptions
             ["agg.avg"] = "Prom.",
             ["agg.min"] = "Mín.",
             ["agg.max"] = "Máx.",
+            ["agg.count"] = "Conteo",
             ["agg.total"] = "Total",
             ["agg.subtotal"] = "Subtotal",
             ["columns.aria"] = "Mostrar u ocultar columnas",
@@ -272,6 +309,7 @@ public sealed class NetOpenGridLocalizationOptions
             ["detail.header"] = "Detalle",
             ["detail.toggle.aria"] = "Mostrar u ocultar detalle",
             ["detail.loading"] = "Cargando...",
+            ["rows.loading"] = "Cargando...",
             ["detail.error"] = "No se pudo cargar el detalle.",
             ["detail.retry"] = "Reintentar",
             ["views.aria"] = "Vistas guardadas",

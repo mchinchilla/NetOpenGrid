@@ -8,7 +8,7 @@ public sealed class GridRequestValues
     private static readonly IReadOnlyDictionary<string, string> NoContext =
         new Dictionary<string, string>(0, StringComparer.OrdinalIgnoreCase);
 
-    private readonly IReadOnlyDictionary<string, IReadOnlyList<string>> _values;
+    private IReadOnlyDictionary<string, IReadOnlyList<string>> _values;
 
     public static GridRequestValues Empty { get; } =
         new(new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal));
@@ -25,19 +25,8 @@ public sealed class GridRequestValues
         Context = NoContext;
     }
 
-    private GridRequestValues(
-        IReadOnlyDictionary<string, IReadOnlyList<string>> values,
-        IServiceProvider? services,
-        IReadOnlyDictionary<string, string> context,
-        string? routePrefix,
-        string? requestPath)
-    {
-        _values = values;
-        Services = services;
-        Context = context;
-        RoutePrefix = routePrefix;
-        RequestPath = requestPath;
-    }
+    /// <summary>A copy to change: every With… keeps whatever it does not name.</summary>
+    private GridRequestValues Copy() => (GridRequestValues)MemberwiseClone();
 
     /// <summary>
     /// The services of the request these values came from (<c>HttpContext.RequestServices</c>);
@@ -45,7 +34,7 @@ public sealed class GridRequestValues
     /// scoped services, such as <c>FilterValueLabels</c>, get it from here, and so does a data source
     /// built per request. Null outside a request.
     /// </summary>
-    public IServiceProvider? Services { get; }
+    public IServiceProvider? Services { get; private set; }
 
     /// <summary>
     /// Values that do not come from the browser's query string: the route values of the request
@@ -54,14 +43,14 @@ public sealed class GridRequestValues
     /// (<c>WithContextParameters</c>) from here, and the data URLs of a grid mounted under a route
     /// with parameters (<c>/c/{tenant}/grids</c>) are built with them. Names compare without case.
     /// </summary>
-    public IReadOnlyDictionary<string, string> Context { get; }
+    public IReadOnlyDictionary<string, string> Context { get; private set; }
 
     /// <summary>
     /// The concrete prefix of the grid's data endpoints for this request (<c>/c/acme/grids</c>), when
     /// it is already known: the endpoints set it from their own URL, and a host may set it by hand.
     /// Null lets the grid work it out from its mounts and <see cref="Context"/>.
     /// </summary>
-    public string? RoutePrefix { get; }
+    public string? RoutePrefix { get; private set; }
 
     /// <summary>
     /// Path of the request the grid is being rendered for (<c>/c/acme/calls</c>);
@@ -70,14 +59,23 @@ public sealed class GridRequestValues
     /// <c>/admin</c> keeps talking to <c>/admin/grids</c>, the same grid under <c>/c/acme</c> talks
     /// to <c>/c/acme/grids</c>.
     /// </summary>
-    public string? RequestPath { get; }
+    public string? RequestPath { get; private set; }
 
     /// <summary>The same values, bound to the services of a request.</summary>
-    public GridRequestValues WithServices(IServiceProvider? services) => new(_values, services, Context, RoutePrefix, RequestPath);
+    public GridRequestValues WithServices(IServiceProvider? services)
+    {
+        var copy = Copy();
+        copy.Services = services;
+        return copy;
+    }
 
     /// <summary>The same values, for a request to this path (see <see cref="RequestPath"/>).</summary>
-    public GridRequestValues WithRequestPath(string? path) =>
-        new(_values, Services, Context, RoutePrefix, string.IsNullOrWhiteSpace(path) ? null : path);
+    public GridRequestValues WithRequestPath(string? path)
+    {
+        var copy = Copy();
+        copy.RequestPath = string.IsNullOrWhiteSpace(path) ? null : path;
+        return copy;
+    }
 
     /// <summary>
     /// The same values with one more context value, set by the host in code: a parent id the page
@@ -98,7 +96,9 @@ public sealed class GridRequestValues
             context[name] = value;
         }
 
-        return new GridRequestValues(_values, Services, context, RoutePrefix, RequestPath);
+        var copy = Copy();
+        copy.Context = context;
+        return copy;
     }
 
     /// <summary>The same values with these context values added (later names win; null or empty values are skipped).</summary>
@@ -115,12 +115,100 @@ public sealed class GridRequestValues
             }
         }
 
-        return new GridRequestValues(_values, Services, context, RoutePrefix, RequestPath);
+        var copy = Copy();
+        copy.Context = context;
+        return copy;
     }
 
     /// <summary>The same values with the data endpoints' prefix stated outright (see <see cref="RoutePrefix"/>).</summary>
-    public GridRequestValues WithRoutePrefix(string? routePrefix) =>
-        new(_values, Services, Context, string.IsNullOrWhiteSpace(routePrefix) ? null : routePrefix.TrimEnd('/'), RequestPath);
+    public GridRequestValues WithRoutePrefix(string? routePrefix)
+    {
+        var copy = Copy();
+        copy.RoutePrefix = string.IsNullOrWhiteSpace(routePrefix) ? null : routePrefix.TrimEnd('/');
+        return copy;
+    }
+
+    /// <summary>
+    /// Where the grid keeps its state in the address for this render, whatever the grid was
+    /// configured with (<c>WithUrlState</c> on its builder). The prefix belongs to the page that puts
+    /// the grids together: the same grid can be alone on one page and one of three on another. Null
+    /// leaves the grid's own setting.
+    /// </summary>
+    public Options.GridUrlState? UrlState { get; private set; }
+
+    /// <summary>The same values, with the grid's place in the address stated for this render (see <see cref="UrlState"/>).</summary>
+    public GridRequestValues WithUrlState(Options.GridUrlState? state)
+    {
+        var copy = Copy();
+        copy.UrlState = state;
+        return copy;
+    }
+
+    /// <summary>
+    /// The grid is being rendered as the detail of a row of another grid: the client asked for it
+    /// with <c>X-NetGrid-Detail: true</c> (<c>HttpRequest.ToGridRequestValues()</c> reads the header).
+    /// Such a grid stays out of the address unless it was given a prefix, and the query string of its
+    /// own request is not the page's.
+    /// </summary>
+    public bool IsDetail { get; private set; }
+
+    /// <summary>The same values, marked as the render of a row's detail (see <see cref="IsDetail"/>).</summary>
+    public GridRequestValues AsDetail(bool detail = true)
+    {
+        var copy = Copy();
+        copy.IsDetail = detail;
+        return copy;
+    }
+
+    /// <summary>
+    /// A bag that lives as long as the request (<c>HttpContext.Items</c>;
+    /// <c>HttpRequest.ToGridRequestValues()</c> fills it in). The grids rendered for one request note
+    /// there which part of the address each one uses, so two that would share it are reported. Null
+    /// outside a request: nothing is noted.
+    /// </summary>
+    public IDictionary<object, object?>? Items { get; private set; }
+
+    /// <summary>The same values, with the request's bag (see <see cref="Items"/>).</summary>
+    public GridRequestValues WithItems(IDictionary<object, object?>? items)
+    {
+        var copy = Copy();
+        copy.Items = items;
+        return copy;
+    }
+
+    /// <summary>
+    /// Whether this render waits to be seen before it loads its rows, whatever the grid was
+    /// configured with (<c>WithDeferredLoad</c> on its builder): the page knows which of its grids
+    /// start hidden. Null leaves the grid's own setting.
+    /// </summary>
+    public bool? Deferred { get; private set; }
+
+    /// <summary>The same values, with deferred load stated for this render (see <see cref="Deferred"/>).</summary>
+    public GridRequestValues WithDeferredLoad(bool deferred = true)
+    {
+        var copy = Copy();
+        copy.Deferred = deferred;
+        return copy;
+    }
+
+    /// <summary>
+    /// The same request (services, context, paths and the rest) with these parameters in place of
+    /// its own.
+    /// </summary>
+    internal GridRequestValues WithValues(IEnumerable<KeyValuePair<string, IReadOnlyList<string>>> entries)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+
+        var map = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        foreach (var (key, values) in entries)
+        {
+            map[key] = values;
+        }
+
+        var copy = Copy();
+        copy._values = map;
+        return copy;
+    }
 
     public string? Get(string name) =>
         _values.TryGetValue(name, out var all) && all.Count > 0 ? all[0] : null;

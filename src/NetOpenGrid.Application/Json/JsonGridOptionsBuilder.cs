@@ -43,6 +43,9 @@ public sealed class JsonGridOptionsBuilder
     private string? _rowLinkTarget;
     private string? _rowEvent;
     private Func<JsonElement, string?>? _rowDetail;
+    private string? _rowDetailTarget;
+    private GridUrlState? _urlState;
+    private bool _deferredLoad;
     private IReadOnlyList<GridRowAction<JsonElement>> _rowActions = [];
     private string? _rowActionsHeader;
     private bool _rowActionsPinned;
@@ -170,6 +173,48 @@ public sealed class JsonGridOptionsBuilder
     {
         ArgumentNullException.ThrowIfNull(url);
         _rowDetail = url;
+        _rowDetailTarget = null;
+        return this;
+    }
+
+    /// <summary>
+    /// Master and detail: activating a row fetches the HTML fragment at <paramref name="url"/> and
+    /// puts it in the element of the host page that <paramref name="target"/> selects
+    /// (<c>"#order-lines"</c>), not in a row underneath. One row is active at a time; it is kept in
+    /// the address as <c>detail</c> and raises <c>netgrid:detail</c> on the grid.
+    /// </summary>
+    public JsonGridOptionsBuilder WithRowDetail(Func<JsonElement, string?> url, string target)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        ArgumentException.ThrowIfNullOrWhiteSpace(target);
+        _rowDetail = url;
+        _rowDetailTarget = target.Trim();
+        return this;
+    }
+
+    /// <summary>
+    /// Where the grid keeps its state in the address of its page: the plain parameters
+    /// (<c>GridUrlState.Root</c>), parameters of its own (<c>GridUrlState.Prefixed("tops")</c> →
+    /// <c>tops.page</c>, <c>tops.sort</c>…) or nowhere (<c>GridUrlState.None</c>). A page with several
+    /// grids gives each one but the first a prefix; <c>GridRequestValues.WithUrlState(...)</c> sets it
+    /// for one render.
+    /// </summary>
+    public JsonGridOptionsBuilder WithUrlState(GridUrlState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        _urlState = state;
+        return this;
+    }
+
+    /// <summary>
+    /// The grid loads its rows when it is first seen, not with the page: its first paint asks the
+    /// data source for nothing and shows one "Loading..." row, and the client asks for the rows the
+    /// first time the grid is on screen or when the host page sends <c>netgrid:activate</c>.
+    /// <c>GridRequestValues.WithDeferredLoad(...)</c> sets it for one render.
+    /// </summary>
+    public JsonGridOptionsBuilder WithDeferredLoad(bool deferred = true)
+    {
+        _deferredLoad = deferred;
         return this;
     }
 
@@ -319,6 +364,9 @@ public sealed class JsonGridOptionsBuilder
             RowLinkTarget = _rowLinkTarget,
             RowEvent = _rowEvent,
             RowDetail = _rowDetail,
+            RowDetailTarget = _rowDetailTarget,
+            UrlState = _urlState,
+            DeferredLoad = _deferredLoad,
             RowActions = _rowActions,
             RowActionsHeader = _rowActionsHeader,
             RowActionsPinned = _rowActionsPinned,

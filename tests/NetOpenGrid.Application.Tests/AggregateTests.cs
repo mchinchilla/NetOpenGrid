@@ -8,6 +8,7 @@ using NetOpenGrid.Application.Options;
 using NetOpenGrid.Domain;
 using NetOpenGrid.Domain.Columns;
 using NetOpenGrid.Domain.GridQuerying;
+using NetOpenGrid.Domain.Results;
 using Xunit;
 
 namespace NetOpenGrid.Application.Tests;
@@ -167,5 +168,130 @@ public class AggregateTests
 
         Assert.Equal(4m, totals.For("n")!.Sum);
         Assert.Equal(2m, totals.For("n")!.Avg);
+    }
+
+    // ---- Count: the rows of the set, whatever the column holds ------------------------------
+
+    private static GridOptions<Sale> Counted() =>
+        new GridOptionsBuilder<Sale>()
+            .WithId("counted")
+            .WithAggregateRows(GridAggregateRows.All)
+            .AddColumn("region", s => s.Region)
+            .AddColumn("rep", s => s.Rep, c => c.Aggregate(GridAggregate.Count))
+            .AddColumn("rating", s => s.Rating, c => c.Aggregate(GridAggregate.Sum | GridAggregate.Count))
+            .Build();
+
+    [Fact]
+    public void Count_Is_The_Number_Of_Rows_Including_Null_Values()
+    {
+        var rating = GridAggregator.Compute(Sales, Counted().AggregateColumns).For("rating")!;
+
+        Assert.Equal(16.5m, rating.Sum);                       // four ratings; one row has none
+        Assert.Equal(5, rating.Count);                         // COUNT(*): the row without a rating counts
+        Assert.Equal(5m, rating.Get(GridAggregate.Count));
+        Assert.Null(rating.Avg);                               // not requested
+    }
+
+    [Fact]
+    public void Count_On_A_Text_Column_Builds_And_Counts()
+    {
+        var options = Counted();
+        var rep = options.Columns.Single(c => c.Field == "rep");
+
+        Assert.True(rep.HasAggregates);
+        Assert.Contains(rep, options.AggregateColumns);
+
+        var values = GridAggregator.Compute(Sales, options.AggregateColumns).For("rep")!;
+        Assert.Equal(5, values.Count);
+        Assert.Null(values.Sum);
+    }
+
+    [Fact]
+    public void Count_Is_Not_Asked_Where_It_Was_Not_Requested()
+    {
+        var totals = GridAggregator.Compute(Sales, Options().AggregateColumns);
+
+        Assert.Null(totals.For("amount")!.Count);
+        Assert.Null(totals.For("amount")!.Get(GridAggregate.Count));
+    }
+
+    [Fact]
+    public void Count_Over_No_Rows_Is_Null()
+    {
+        var totals = GridAggregator.Compute(Array.Empty<Sale>(), Counted().AggregateColumns);
+
+        Assert.Null(totals.For("rep")!.Count);
+        Assert.Null(totals.For("rating")!.Count);
+    }
+
+    [Fact]
+    public void Sum_Or_Count_On_A_Text_Column_Fails()
+    {
+        var error = Assert.Throws<GridConfigurationException>(() => new GridOptionsBuilder<Sale>()
+            .WithId("bad")
+            .AddColumn("rep", s => s.Rep, c => c.Aggregate(GridAggregate.Sum | GridAggregate.Count)));
+        Assert.Contains("rep", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Count", error.Message, StringComparison.Ordinal);   // says what a text column can have
+    }
+
+    [Fact]
+    public void Functions_Lists_Count_Last()
+    {
+        Assert.Equal(
+            [GridAggregate.Sum, GridAggregate.Avg, GridAggregate.Min, GridAggregate.Max, GridAggregate.Count],
+            (All | GridAggregate.Count).Functions());
+        Assert.Equal([GridAggregate.Count], GridAggregate.Count.Functions());
+    }
+
+    [Fact]
+    public void The_Four_Value_Constructor_Still_Builds_Values_Without_A_Count()
+    {
+        var values = new GridAggregateValues(1m, 2m, 3m, 4m);
+
+        Assert.Null(values.Count);
+        Assert.Equal(7, (values with { Count = 7 }).Count);
+    }
+
+    [Fact]
+    public void Group_Aggregates_Carry_The_Group_Count()
+    {
+        var query = new GridQuery(new PageRequest(1, 10), [], [], null, ["region", "rep"], ["region=South"]);
+
+        var result = GridGrouper<Sale>.Group(Sales, query, Counted());
+
+        var south = result.Groups.Single(g => g.Value == "South");
+        Assert.Equal(2, south.Aggregates.For("rep")!.Count);
+        Assert.Equal(2, south.Aggregates.For("rating")!.Count);
+        Assert.Equal(2, Assert.Single(south.Children).Aggregates.For("rep")!.Count);
+        Assert.Equal(1, result.Groups.Single(g => g.Value == "West").Aggregates.For("rep")!.Count);
+    }
+
+    [Fact]
+    public async Task InMemory_Source_Counts_The_Filtered_Set()
+    {
+        var options = Counted();
+        var source = new InMemoryGridDataSource<Sale>(options, Sales);
+
+        var totals = await source.GetAggregatesAsync(Query(new FilterDescriptor("region", FilterOperator.Equals, "North")));
+
+        Assert.Equal(2, totals.For("rep")!.Count);
+        Assert.Equal(4.5m, totals.For("rating")!.Sum);
+    }
+
+    [Fact]
+    public void Json_Columns_Count_Every_Row()
+    {
+        using var doc = JsonDocument.Parse("""[{"n":1.5},{"n":"x"},{"n":2.5},{}]""");
+        var options = new JsonGridOptionsBuilder()
+            .WithId("json")
+            .AddColumn("n", c => c.Aggregate(GridAggregate.Sum | GridAggregate.Count))
+            .AddColumn("label", c => c.Aggregate(GridAggregate.Count))
+            .Build();
+
+        var totals = GridAggregator.Compute(doc.RootElement.EnumerateArray().ToArray(), options.AggregateColumns);
+
+        Assert.Equal(4m, totals.For("n")!.Sum);
+        Assert.Equal(4, totals.For("n")!.Count);               // rows, not numbers
+        Assert.Equal(4, totals.For("label")!.Count);
     }
 }

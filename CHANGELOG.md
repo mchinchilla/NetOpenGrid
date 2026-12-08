@@ -3,6 +3,91 @@
 Los paquetes `NetOpenGrid`, `NetOpenGrid.Infrastructure`, `NetOpenGrid.Application`, `NetOpenGrid.Domain`,
 `NetOpenGrid.Persistence.EFCore` y `NetOpenGrid.Persistence.Npgsql` comparten número de versión.
 
+## 1.8.0
+
+Varios grids en una misma página: cada uno con su parte de la URL, uno como detalle de otro, y los que no se
+ven sin consultar nada hasta que se ven. Además, totales con paginación keyset y el agregado `Count`. Todo es
+aditivo y se activa por opción: una página con un solo grid produce las mismas URLs, el mismo HTML y los mismos
+eventos que en 1.7.1 (salvo lo que dice «Cambios de comportamiento»). La documentación está en el
+[README](README.md) ([inglés](README.en.md)), y la página `/multi` del ejemplo lo junta todo bajo una CSP
+estricta.
+
+### Nuevo
+
+**Estado en la URL por grid** ([README](README.md#-varios-grids-en-una-página))
+
+- `WithUrlState(GridUrlState.Root | GridUrlState.Prefixed("orders") | GridUrlState.None)` en el builder (también
+  el de JSON), o `GridRequestValues.WithUrlState(...)` para un render. `Root` es el default y lo que había: los
+  parámetros planos. Con prefijo, el grid lee y escribe `orders.sort=…`, `orders.filter=…` (el separador es el
+  punto) y no toca los planos. `None` deja el grid fuera de la URL.
+- Cada grid reescribe solo sus parámetros y conserva los de la página y los de los demás grids. Sus peticiones
+  `/rows`, `/values` y `/export` llevan sus parámetros sin prefijo; `/rows` lleva además los de la página, como
+  hasta ahora, sin el estado de los otros grids que haya en ella.
+- Dos grids con la misma clave en una página no lanzan excepción: error en el log del servidor y
+  `console.error` en el navegador, con los ids y el arreglo.
+- El runtime del cliente lleva la cuenta de cada grid por separado: al salir del DOM (swap de htmx, panel
+  reemplazado) cancela sus peticiones, suelta listeners, timers y observers y libera su parte de la URL.
+
+**Maestro-detalle** ([README](README.md#maestro-detalle-el-detalle-en-un-panel-de-tu-página))
+
+- `WithRowDetail(url, "#selector")`: el detalle de la fila activa se carga en un elemento de la página, no bajo
+  la fila. Una fila activa a la vez (`data-detail-active`, resaltada por los temas); activar otra reemplaza el
+  panel, activar la misma lo vacía. Cambiar rápido de fila cancela las peticiones anteriores.
+- El detalle suele ser otro grid, renderizado por un endpoint tuyo con
+  `RenderFragmentAsync(Request.ToGridRequestValues())` y montado bajo una ruta con el id del padre. Es un grid
+  normal: con `WithUrlState(GridUrlState.Prefixed("lines"))` su orden, filtros y página viven en la URL y se
+  recuperan al recargar.
+- La fila activa va en la URL como `detail` (bajo el prefijo del maestro). Al cargar solo se reabre si una fila
+  renderizada por el servidor tiene exactamente esa URL: nunca se pide una URL tomada de la dirección.
+- Evento `netgrid:detail` (`{ grid, url, key, open }`) cuando el usuario abre o cierra el detalle. Las filas de
+  un maestro con clave de fila llevan `data-detail-key`.
+- `GridRequestValues.AsDetail()` / `IsDetail`, y `GridRequestValuesHttpExtensions.DetailHeader`
+  (`X-NetGrid-Detail`): `ToGridRequestValues()` lo detecta solo.
+
+**Carga diferida** ([README](README.md#-carga-diferida))
+
+- `WithDeferredLoad()` en el builder, o `GridRequestValues.WithDeferredLoad()` para un render: el servidor
+  renderiza el grid con una fila «Cargando…» y no llama a la fuente; el navegador pide las filas, una vez y con
+  todo su estado, cuando el grid se ve (`IntersectionObserver`). Pensado para pestañas y acordeones.
+- Mensaje `netgrid:activate` (`{ grid }`) para cargarlo antes desde la página.
+
+**Agregados**
+
+- `GridAggregate.Count`: número de filas del conjunto filtrado (`COUNT(*)`), en cualquier columna, también en
+  los subtotales de grupo. EF Core y Npgsql lo calculan en el mismo `SELECT` que el resto. Etiqueta `agg.count`.
+  `GridAggregateValues.Count` para fuentes propias.
+- Los totales del encabezado y del pie funcionan con **paginación keyset**: se calculan sobre todo el conjunto
+  filtrado, sin el cursor, en cualquier página. Una fuente propia (`IGridKeysetSource` + `IGridAggregateSource`)
+  recibe la consulta de agregados sin cursor.
+
+**Otros**
+
+- Claves de texto nuevas: `agg.count` y `rows.loading` (inglés y español).
+- `GridOptions`: `UrlState`, `DeferredLoad`, `RowDetailTarget`. `GridRenderOptions`: `UrlState`, `Detached`,
+  `Deferred`. `GridRequestValues`: `WithUrlState`, `WithDeferredLoad`, `AsDetail`, `WithItems`.
+- El bloque de estado del grid gana `url`, `deferred` y `detached`, que solo se escriben cuando aplican.
+
+### Cambios de comportamiento
+
+- `netgrid:state` lleva un campo más, `urlPrefix` (`null` en un grid sin prefijo). Los demás campos no cambian.
+- **Un grid que se reemplaza por otro con el mismo id** (un swap de htmx) empieza limpio. Antes, las filas de
+  detalle que estaban abiertas reaparecían en el grid nuevo en su primer refresco; ahora no. La selección
+  tampoco se hereda (ya era así), y la página se entera antes: el grid nuevo dispara `netgrid:selection` con
+  `count: 0` al iniciar, no en su primer refresco.
+- **Un grid dentro de un fragmento de detalle** (`WithRowDetail(url)`) renderizado con
+  `Request.ToGridRequestValues()`: la petición del detalle siempre llevó `X-NetGrid-Detail: true`, y ahora el
+  servidor la reconoce. Ese grid sale fuera de la URL (`GridUrlState.None`) y ya no lee la query de la URL del
+  fragmento (`?sort=…` en ella se ignora). Para darle estado en la URL de la página, `WithUrlState(Prefixed(...))`;
+  para que no se trate como detalle, `values.AsDetail(false)`. Recuerda que un grid dentro de la *fila* de
+  detalle no está soportado: usa el panel (`WithRowDetail(url, target)`).
+- Una página que ya renderizaba **dos grids en línea** (sin iframe) los tenía a los dos leyendo y escribiendo
+  los mismos parámetros. Sigue funcionando igual que antes, pero ahora lo dice: un error en el log por render y
+  un `console.error` en el navegador. Arreglo: `WithUrlState(GridUrlState.Prefixed("..."))` en uno de los dos, o
+  `values.WithUrlState(...)` al renderizarlo. Los enlaces guardados de ese grid pasan a llevar el prefijo.
+- Los temas compilados (`netopengrid-{grid,cobalt,midnight}.css`) traen una regla más, la de la fila activa de
+  un maestro (`tr[data-detail-active]`). Si sirves tu propia compilación de los temas (`CssPath`), vuelve a
+  compilarla para tener el resaltado; sin ella todo lo demás funciona.
+
 ## 1.7.1
 
 Dos cosas que pide una página que aloja el grid y le pone sus propios filtros: que la lista de valores de una

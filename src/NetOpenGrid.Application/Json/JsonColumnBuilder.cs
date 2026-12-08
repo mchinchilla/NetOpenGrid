@@ -142,7 +142,10 @@ public sealed class JsonColumnBuilder
         return this;
     }
 
-    /// <summary>Aggregate functions over the property's numeric values (non-numbers are skipped).</summary>
+    /// <summary>
+    /// Aggregate functions over the property's numeric values (non-numbers are skipped).
+    /// <see cref="GridAggregate.Count"/> counts every row, whatever the property holds.
+    /// </summary>
     public JsonColumnBuilder Aggregate(GridAggregate functions)
     {
         _aggregates = functions;
@@ -223,7 +226,9 @@ public sealed class JsonColumnBuilder
                     : null,
             AggregateFormat = _aggregates == GridAggregate.None
                 ? null
-                : _aggregateFormat ?? (static (_, value) => Math.Round(value, 2).ToString("0.##", CultureInfo.InvariantCulture))
+                : _aggregateFormat ?? (static (function, value) => function == GridAggregate.Count
+                    ? null
+                    : Math.Round(value, 2).ToString("0.##", CultureInfo.InvariantCulture))
         };
     }
 }

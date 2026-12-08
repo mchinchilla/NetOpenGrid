@@ -1,0 +1,6 @@
+200
+Cache-Control: no-store
+Content-Length: 240
+Content-Type: application/json; charset=utf-8
+
+{"field":"status","totalDistinct":3,"limit":200,"hasMore":false,"hasCounts":true,"serverSearch":false,"search":"","values":[{"value":"","count":1},{"value":"open","count":2,"label":"Abierto"},{"value":"closed","count":1,"label":"Cerrado"}]}

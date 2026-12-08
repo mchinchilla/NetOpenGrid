@@ -209,4 +209,29 @@ public sealed class EFCoreGroupingTests : IDisposable
             return base.ScalarExecutingAsync(command, eventData, result, cancellationToken);
         }
     }
+
+    [Fact]
+    public async Task Group_Count_Matches_The_Group_Size()
+    {
+        var options = new GridOptionsBuilder<EfProduct>()
+            .WithId("ef-group-count")
+            .WithAggregateRows(GridAggregateRows.GroupHeader)
+            .AddColumn(p => p.Id)
+            .AddColumn(p => p.Category, c => c.Aggregate(GridAggregate.Count))
+            .AddColumn(p => p.Price, c => c.Aggregate(GridAggregate.Sum | GridAggregate.Count))
+            .Build();
+        var query = Query(["category"]);
+
+        var sql = await Ef(options).LoadGroupedAsync(query);
+        var memory = await Memory(options).LoadGroupedAsync(query);
+
+        Assert.NotEmpty(sql.Groups);
+        foreach (var group in sql.Groups)
+        {
+            var size = EfProductData.All.Count(p => p.Category == group.Value);
+            Assert.Equal(size, group.Aggregates.For("category")!.Count);
+            Assert.Equal(size, group.Aggregates.For("price")!.Count);
+            Assert.Equal(memory.Groups.Single(g => g.Path == group.Path).Aggregates.For("price"), group.Aggregates.For("price"));
+        }
+    }
 }

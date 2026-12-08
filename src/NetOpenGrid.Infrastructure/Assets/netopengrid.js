@@ -31,6 +31,13 @@
         if (key in state) ng[key][state.id] = state[key];
       }
 
+      // Told only when it is not the default, so a block without the key must clear what an earlier render of the
+      // same id left (the same grid alone on the next page, after an htmx swap).
+      for (const key of ['url', 'detached', 'deferred']) {
+        ng[key] = ng[key] || {};
+        ng[key][state.id] = state[key];
+      }
+
       ng.locale = state.locale;
       ng.prefix = state.prefix;
       ng.prefixes = ng.prefixes || {};
@@ -114,38 +121,114 @@
     }
   };
 
-  // Every query-string parameter the grid owns. Anything else in the address bar belongs to
-  // the host page — a filter form it renders above the grid, an ?embed=1 flag, a deep link of
-  // its own — and is carried through by withHostParams below.
+  // Every query-string parameter a grid keeps in the address. Anything else there belongs to the host page — a
+  // filter form it renders above the grid, an ?embed=1 flag, a deep link of its own — or to another grid of the
+  // page, and is carried through by otherParams below.
   // MUST list every key toParams can emit. A missing one is treated as the host's and gets
   // re-appended on each address-bar write, so the query string grows without bound and the
   // server receives two contradictory values. HostParamPreservationTests reads the keys back
   // out of toParams and fails if this set does not cover them.
-  // Asked of the document each time, not remembered: after an htmx swap takes the keyset grid away
-  // (a boosted link to another page), 'cursor' belongs to the host again.
-  const keysetOnPage = () => document.querySelector('[data-netgrid-pager="keyset"]') !== null;
   const GRID_PARAMS = new Set([
     'page', 'pageSize', 'sort', 'filter', 'q', 'groupby', 'expand', 'cols', 'hide', 'cursor',
   ]);
 
-  // Re-attaches the host page's own parameters to a grid query.
+  // Where a grid keeps its state in the address (the `url` of its state block; GridUrlState on the server):
+  //   root      the plain parameters, as a single grid always has: page, sort, filter…
+  //   prefixed  parameters of its own: tops.page, tops.sort… (state.urlPrefix is 'tops')
+  //   none      nowhere: it neither reads the address nor writes it.
+  // The prefix exists in the address only. toParams never has it: the /rows and /values requests, the export URL,
+  // a saved view and the `query` of netgrid:state are the same whatever page the grid is on.
   //
-  // toParams() builds the query from grid state alone, which silently drops whatever the host
-  // put in the URL: a filter bar above the grid loses its values the moment the user pages or
-  // sorts, and an embedded grid loses ?embed=1, so reloading that iframe brings the standalone
-  // chrome back inside the host's page.
-  //
-  // Deliberately NOT applied inside toParams. That function also builds the /rows and /values
-  // fetches, the export URL and the query stored in a saved view, so merging there would send
-  // the host's parameters to the server on every request and bake whatever happened to be in
-  // the URL into persisted state. Only the address bar carries them.
-  function withHostParams(params) {
-    for (const [key, value] of new URLSearchParams(window.location.search)) {
-      // 'cursor' is the grid's only on a page with a keyset-paged grid; anywhere else it stays the host's.
-      if (!GRID_PARAMS.has(key) || (key === 'cursor' && !keysetOnPage())) params.append(key, value);
+  // Which grid has which part of the address, by key ('' for root, the prefix otherwise): two live grids with one
+  // key would overwrite each other's parameters, and that is reported when the second one starts.
+  const urlOwners = new Map();
+  const urlKeyOf = (state) => (state.urlMode === 'none' ? null : state.urlPrefix);
+
+  // A master grid (WithRowDetail(url, target)) keeps one more thing in the address, the row whose detail is in the
+  // panel. It is the address's only: toParams never has it, so no request, export, saved view or event carries it.
+  const DETAIL_PARAM = 'detail';
+
+  // The fragment a master put in its panel, by panel element: a master that is replaced on its own (an htmx swap of
+  // the grid, not of the panel) finds its detail still there and takes it back as it is.
+  const panelHolds = new WeakMap();
+
+  // The selection a grid had last told the page about when it went away, by grid id. The grid that starts in its
+  // place has nothing selected, and says so: a page that showed "2 selected" hears of the 0.
+  const bequeathed = new Map();
+  const addressName = (state, name) => GRID_PARAMS.has(name) || (name === DETAIL_PARAM && Boolean(state.detailTarget));
+
+  // Whether a parameter of the address is this grid's.
+  //   root      a name of GRID_PARAMS; 'cursor' only when this grid pages by keyset (anywhere else it is the host's).
+  //             Asked of the grid, not of the document: next to a keyset grid that has a prefix, a root grid that
+  //             pages by number still leaves the host's cursor alone.
+  //   prefixed  exactly prefix + '.' + a name of GRID_PARAMS: 'tops.tab' is the host's, and so is 'topsy.sort'.
+  //   none      nothing.
+  // 'detail' counts as a name only for a grid whose rows open their detail in a panel; anywhere else it is the host's.
+  const ownsParam = (state, key) => {
+    if (state.urlMode === 'none') return false;
+    if (state.urlMode === 'prefixed') {
+      const lead = state.urlPrefix + '.';
+      return key.startsWith(lead) && addressName(state, key.slice(lead.length));
+    }
+    return addressName(state, key) && (key !== 'cursor' || state.isKeyset?.() === true);
+  };
+
+  // What the address has for this grid, under the plain names seedFromParams reads.
+  const readAddress = (state) => {
+    const address = new URLSearchParams(window.location.search);
+    if (state.urlMode === 'root') return address;
+
+    const params = new URLSearchParams();
+    if (state.urlMode === 'prefixed') {
+      const lead = state.urlPrefix + '.';
+      for (const [key, value] of address) {
+        if (ownsParam(state, key)) params.append(key.slice(lead.length), value);
+      }
     }
     return params;
-  }
+  };
+
+  // What this grid writes in the address: its own query (and the active row of a master), under its prefix when
+  // it has one.
+  const ownAddress = (state) => {
+    const own = toParams(state);
+    const active = state.addressDetail?.();
+    if (active) own.set(DETAIL_PARAM, active);
+    if (state.urlMode === 'root') return own;
+
+    const params = new URLSearchParams();
+    for (const [key, value] of own) params.append(`${state.urlPrefix}.${key}`, value);
+    return params;
+  };
+
+  // What the address has that is not this grid's: the host page's parameters and the other grids'.
+  //
+  // toParams() builds the query from grid state alone, which silently drops whatever else is in
+  // the URL: a filter bar above the grid loses its values the moment the user pages or
+  // sorts, an embedded grid loses ?embed=1 (reloading that iframe brings the standalone
+  // chrome back inside the host's page), and the grid next to this one loses its sort.
+  //
+  // Deliberately NOT merged inside toParams. That function also builds the /values
+  // fetches, the export URL and the query stored in a saved view, so merging there would
+  // bake whatever happened to be in the URL into persisted state. Only the address bar carries them.
+  const otherParams = (state) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of new URLSearchParams(window.location.search)) {
+      if (!ownsParam(state, key)) params.append(key, value);
+    }
+    return params;
+  };
+
+  // Whether a parameter of the address that is not this grid's is the state of another grid of the page, as far as
+  // this grid can tell: a plain grid parameter seen from a grid that does not use the plain ones, or a parameter of
+  // a grid that is alive.
+  const isGridState = (state, key) => {
+    if (GRID_PARAMS.has(key) && state.urlMode !== 'root') return true;
+    for (const owner of urlOwners.values()) {
+      if (owner.state && ownsParam(owner.state, key)) return true;
+    }
+    return false;
+  };
 
   function toParams(state, excludeField) {
     const params = new URLSearchParams();
@@ -177,51 +260,100 @@
     return params;
   }
 
-  // Una request en vuelo por grid. Cancelarla con fetch es silencioso; con htmx cada abort
-  // se registraba como console.error (htmx:sendAbort), y sin `source` todos los grids de la
-  // página compartían la cola de <body> y la request pendiente de uno descartaba la de otro.
-  const inflight = new Map();
-
-  // Debounce of the value list's server search, per grid (a timer has no business in Alpine's reactive state).
-  const listTimers = new Map();
-
-  // Virtual-scroll bookkeeping per grid, kept outside Alpine (large HTML strings and a Map of
-  // blocks do not need, and should not pay for, reactivity).
-  const virtualStore = new Map();
-
-  // Row detail bookkeeping per grid, outside Alpine for the same reason: which rows are open (by
-  // detail URL, so they stay open across a sort, a refresh or a virtual block coming back), the
-  // fragments already fetched (a small LRU, so expanding again costs no request) and the fetches
-  // in flight (one per URL, aborted when the row collapses).
+  // One record per live grid, keyed by grid id (the id of its root element): everything the runtime keeps about a grid
+  // outside Alpine's reactive state (large strings, Maps, timers and controllers neither need nor should pay for it).
+  // A grid holds its own record (own()) and never looks it up by id: when an htmx swap puts a new grid with the same
+  // id in the document before Alpine destroys the old one, each keeps working on its own record, and the old one's
+  // late clean-up, or the answer to a request it left in flight, cannot touch the grid that now has the id.
+  //   inflight   the /rows request in flight. One per grid: cancelling a fetch is silent, where every htmx abort was
+  //              logged as an error (htmx:sendAbort), and without a `source` all the grids of a page shared the queue
+  //              of <body>, so the pending request of one discarded another's.
+  //   life       aborted when the grid goes away: its listeners outside its own markup and its value-list requests.
+  //   listTimer  debounce of the value list's server search.
+  //   virtual    virtual-scroll bookkeeping: the blocks in memory, their heights, the fetches of the current query.
+  //   detail     row detail: which rows are open (by detail URL, so they stay open across a sort, a refresh or a
+  //              virtual block coming back), the fragments already fetched (a small LRU, so expanding again costs
+  //              no request) and the fetches in flight (one per URL, aborted when the row collapses). `wanted` is
+  //              the active row the address names, until the master settles it (restorePanel); `restored` is the
+  //              one it opened from the address and not because the user asked.
+  //   selection  the last selection announced to the host (netgrid:selection fires on real changes only), the query
+  //              on screen, the keys that were on screen after the last swap, whether the host asked for the rows
+  //              being loaded, and the bulk actions each selected row admits (kept for rows no longer in the DOM:
+  //              another page, or a block a virtual scroll has dropped).
+  //   announced  the grid's own query (no host parameters) as the host page was last told of it: netgrid:state fires
+  //              when it really changed. Undefined while the grid is still starting.
+  //   observers  what must be disconnected with the grid (the filter popover's ResizeObserver, `visible`).
+  //   visible    the IntersectionObserver of a grid that waits to be seen before it loads; null once it loaded.
+  //   urlKey     the part of the address this grid has (see urlOwners); null when it has none.
+  //   state      the component itself, for the functions that work on another grid of the page (its part of the
+  //              address, when its panel is replaced).
   const DETAIL_CACHE = 50;
-  const detailStore = new Map();
-  const detailState = (id) => {
-    let ds = detailStore.get(id);
-    if (!ds) {
-      ds = { open: new Set(), cache: new Map(), inflight: new Map() };
-      detailStore.set(id, ds);
+  const instances = new Map();
+  const newInstance = (id) => ({
+    id,
+    alive: true,
+    root: null,
+    inflight: null,
+    life: new AbortController(),
+    listTimer: null,
+    virtual: null,
+    detail: { open: new Set(), cache: new Map(), inflight: new Map(), wanted: null, restored: null },
+    selection: { announced: '[]', query: null, visible: new Set(), hostRefresh: false, bulk: new Map() },
+    announced: undefined,
+    observers: [],
+    visible: null,
+    urlKey: null,
+    state: null,
+    firstWrites: false
+  });
+
+  // The end of a grid: everything it left running is cancelled and nothing of it stays behind. With `own` (the
+  // record of the grid that is going away) only that grid is ended, whoever has the id now; without it, the grid
+  // that has the id. Ending a grid twice is the same as once.
+  const teardownInstance = (id, own) => {
+    const record = own ?? instances.get(id);
+    if (!record) return;
+    if (instances.get(id) === record) instances.delete(id);
+    if (record.urlKey !== null && urlOwners.get(record.urlKey) === record) {
+      urlOwners.delete(record.urlKey);
+      // Another grid was on the same parameters (an error of the page, already said): they are that grid's now.
+      for (const twin of instances.values()) {
+        if (twin !== record && twin.alive && twin.urlKey === record.urlKey) {
+          urlOwners.set(record.urlKey, twin);
+          break;
+        }
+      }
     }
-    return ds;
+    if (!record.alive) return;
+    if (record.selection.announced !== '[]') bequeathed.set(id, record.selection.announced);
+
+    record.alive = false;
+    record.life.abort();
+    record.inflight?.abort();
+    record.inflight = null;
+    record.virtual?.controller.abort();
+    record.virtual = null;
+    for (const controller of record.detail.inflight.values()) controller.abort();
+    record.detail.inflight.clear();
+    record.detail.cache.clear();
+    record.detail.open.clear();
+    clearTimeout(record.listTimer);
+    record.listTimer = null;
+    for (const observer of record.observers) observer.disconnect();
+    record.observers.length = 0;
+    record.announced = undefined;
+    record.state = null;
   };
+
+  // A timer or a frame a grid asked for may come due after the grid is gone: then it does nothing.
+  const whileAlive = (record, fn) => (...args) => {
+    if (record.alive) fn(...args);
+  };
+
   const cacheDetail = (ds, url, html) => {
     ds.cache.delete(url);
     ds.cache.set(url, html);
     if (ds.cache.size > DETAIL_CACHE) ds.cache.delete(ds.cache.keys().next().value);
-  };
-
-  // Row selection bookkeeping per grid, outside Alpine: the last selection announced to the host
-  // (netgrid:selection fires on real changes only), the query on screen, the keys that were on
-  // screen after the last swap, whether the host asked for the rows being loaded, and the bulk
-  // actions each selected row admits (kept for rows that are no longer in the DOM: another page,
-  // or a block a virtual scroll has dropped).
-  const selectionStore = new Map();
-  const selectionState = (id) => {
-    let sel = selectionStore.get(id);
-    if (!sel) {
-      sel = { announced: '[]', query: null, visible: new Set(), hostRefresh: false, bulk: new Map() };
-      selectionStore.set(id, sel);
-    }
-    return sel;
   };
 
   // What decides which rows are on screen: page, page size, sort, filters, search, grouping.
@@ -234,23 +366,57 @@
   // is dropped and the grid starts over at the first page (the server refuses such a cursor too).
   const keysetQuery = (state) => JSON.stringify([state.pageSize, state.sorts, state.filters, state.q]);
 
-  // The grid's own query (no host parameters) as the host page was last told of it, per grid: netgrid:state fires when
-  // it really changed. Outside Alpine, like the rest of the bookkeeping. No entry means the grid is still starting.
-  const announcedQuery = new Map();
+  // The one place the address bar is written (putAddress): the parameters a grid has there now go first and everything
+  // else in the address after them, untouched. A grid that stays out of the address (none) writes nothing. Returns
+  // what was left alone. `drop` names the parameters to take away with this write: what the address kept for the
+  // detail grid of another row (see dropFragmentState).
+  //
+  // writeAddress is the address after a change of the grid's state, so it is also where the host page learns of it
+  // (a grid out of the address still announces its change). `quiet` is the first load of a grid that waited to be
+  // seen: the address already says what it is asked with, so it is left as it is. Returns the query of the /rows
+  // request that follows: the grid's own state, never prefixed, and the host page's
+  // parameters, which have always gone with it. The state of the other grids of the page stays out of it.
+  const putAddress = (state, address, write = true, drop = null) => {
+    const others = otherParams(state);
 
-  // The one place the address bar is written, so it is also where the host page learns the state changed. The grid's
-  // own query is built apart: the merge below adds the host's parameters to the params it is given.
-  const writeAddress = (state) => {
-    const own = toParams(state).toString();
-    const query = withHostParams(toParams(state)).toString();
-    window.history.replaceState(null, '', `${window.location.pathname}${query ? '?' + query : ''}`);
-    state.announceState(own);
-    return query;
+    if (write && state.urlMode !== 'none') {
+      for (const [key, value] of others) {
+        if (!drop?.(key)) address.append(key, value);
+      }
+      const query = address.toString();
+      window.history.replaceState(null, '', `${window.location.pathname}${query ? '?' + query : ''}`);
+    }
+
+    return others;
+  };
+
+  const writeAddress = (state, quiet = false) => {
+    const own = toParams(state);
+    const others = putAddress(state, ownAddress(state), !quiet);
+
+    state.announceState(own.toString());
+
+    for (const [key, value] of others) {
+      if (!isGridState(state, key)) own.append(key, value);
+    }
+    return own.toString();
+  };
+
+  // The grids inside an element that is about to be emptied or filled again (the panel of a master grid): each one
+  // leaves the address and is ended here, not whenever Alpine notices its tree is gone. The detail of the next row
+  // starts with nothing of the previous one's: no parameters, no request in flight, no claim on the id.
+  const releaseGrids = (container) => {
+    for (const root of container.querySelectorAll('[data-netgrid]')) {
+      const inner = instances.get(root.id);
+      if (!inner) continue;
+      if (inner.state) putAddress(inner.state, new URLSearchParams());
+      teardownInstance(root.id, inner);
+    }
   };
 
   // Messages the host page may send, as a DOM event on this document or (from a same-origin
   // parent, when the grid lives in an iframe) through postMessage.
-  const HOST_EVENTS = ['netgrid:refresh', 'netgrid:clear-selection', 'netgrid:busy'];
+  const HOST_EVENTS = ['netgrid:refresh', 'netgrid:clear-selection', 'netgrid:busy', 'netgrid:activate'];
 
   // requestAnimationFrame never fires in a hidden tab (a grid opened in the background, a test
   // runner): run on the next frame or after 50 ms, whichever comes first, and only once.
@@ -292,9 +458,21 @@
     if (typeof htmx !== 'undefined' && typeof htmx.process === 'function') htmx.process(target);
   };
 
-  async function fetchRows(state) {
+  async function fetchRows(state, quiet = false) {
     if (typeof htmx === 'undefined') {
       throw new Error('NetOpenGrid: htmx is not loaded.');
+    }
+
+    const own = state.own();
+    if (!own.alive) return;
+
+    // The rows are asked for: whatever did it (the grid was seen, or its toolbar was used first), it stops watching.
+    // It still waits until they are here: a first load that fails leaves it as it was, and netgrid:activate (or its
+    // toolbar) asks again.
+    const first = state.pending;
+    if (first) {
+      own.visible?.disconnect();
+      own.visible = null;
     }
 
     if (state.isVirtual?.()) {
@@ -310,16 +488,16 @@
       state.keysetSignature = signature;
     }
 
-    // The address bar is the only place the host page's own parameters are carried through —
-    // see withHostParams for why this does not belong inside toParams.
-    const query = writeAddress(state);
+    // The address bar is where everything that is not this grid's is carried through —
+    // see otherParams for why this does not belong inside toParams.
+    const query = writeAddress(state, quiet);
 
     const body = document.getElementById(`${state.id}-body`);
     if (!body) return;
 
-    inflight.get(state.id)?.abort();
+    own.inflight?.abort();
     const controller = new AbortController();
-    inflight.set(state.id, controller);
+    own.inflight = controller;
 
     state.loading = true;
     try {
@@ -330,6 +508,7 @@
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const html = await response.text();
       if (controller.signal.aborted) return;
+      if (first) state.pending = false;
 
       // The swap replaces every cell, focused one included: note it first so the keyboard
       // user lands back on the same row/column of the new rows.
@@ -349,8 +528,8 @@
     } catch (error) {
       if (error?.name !== 'AbortError') console.error('[netgrid] row fetch failed:', error);
     } finally {
-      if (inflight.get(state.id) === controller) {
-        inflight.delete(state.id);
+      if (own.inflight === controller) {
+        own.inflight = null;
         state.loading = false;
       }
     }
@@ -358,8 +537,16 @@
 
   // Registered whether this script runs before Alpine starts (alpine:init) or after (a host that loads it later).
   const register = () => {
-    Alpine.data('netgrid', (id) => ({
+    const component = (id, record) => ({
       id,
+      // Where this grid keeps its state in the address: see ownsParam.
+      urlMode: 'root',
+      urlPrefix: '',
+      // The server painted no rows (WithDeferredLoad): they are asked for when the grid is first seen. See activate().
+      pending: false,
+      // Master and detail (WithRowDetail(url, target)): the selector of the element of the page that shows the detail
+      // of the active row. Empty: the detail expands in a row underneath.
+      detailTarget: '',
       q: '',
       page: 1,
       pageSize: 25,
@@ -434,6 +621,7 @@
       },
 
       get rangeLabel() {
+        if (this.pending) return '';
         if (this.isKeyset()) return this.keysetLabel(L('range.keysetPage', { n: this.meta.total }));
         if (this.meta.total === 0) return L('range.empty');
         const from = (this.page - 1) * this.pageSize + 1;
@@ -450,6 +638,7 @@
       },
 
       get recordsLabel() {
+        if (this.pending) return '';
         if (this.isKeyset()) return this.keysetLabel('');
         if (this.meta.capped) return L('records.manyCapped', { n: this.cappedTotal() });
         return this.meta.total === 1
@@ -551,10 +740,38 @@
         return columns.find((c) => c.field === field);
       },
 
+      // This grid's bookkeeping (see instances). A method, never a property: Alpine must not make it reactive.
+      own() {
+        return record;
+      },
+
       init() {
-        // Nothing is announced while the grid starts: the first render is not a change of state.
-        announcedQuery.delete(id);
+        // Two live grids with one id would read each other's state block and write each other's rows.
+        const other = instances.get(id);
+        if (other && other !== record && other.alive && other.root !== this.$el && other.root?.isConnected) {
+          console.error(`[netgrid] Two grids with the id "${id}" are on this page. An id names one grid of a document: ` +
+            'register the second one under another id.');
+        }
+        record.root = this.$el;
+        record.state = this;
+        instances.set(id, record);
+        // What the grid this one replaces had told the page it had selected (see bequeathed). It may still be alive
+        // (an htmx swap starts the new one first): then it is taken from it.
+        const left = other && other !== record && other.alive ? other.selection.announced : bequeathed.get(id);
+        if (other && other !== record) other.selection.announced = '[]';
+        bequeathed.delete(id);
+        if (left) record.selection.announced = left;
+        this.detailTarget = this.$el.dataset.detailTarget || '';
+
+        // Nothing is announced while the grid starts (record.announced is undefined): the first render is not a
+        // change of state.
         readState(id);
+
+        const url = window.__NETGRID__?.url?.[id];
+        this.urlMode = url === 'none' ? 'none' : url?.prefix ? 'prefixed' : 'root';
+        this.urlPrefix = this.urlMode === 'prefixed' ? String(url.prefix) : '';
+        this.claimAddress(other);
+        this.pending = window.__NETGRID__?.deferred?.[id] === true;
         applySizes(this.$el);
         const initial = window.__NETGRID__?.initial?.[id];
         if (initial) {
@@ -574,10 +791,14 @@
         this.loadUserViews();
         this.loadHiddenColumns();
         this.seedFromUrl();
+        // The active row the address names is read before anything writes the address: see restorePanel.
+        if (this.detailTarget) record.detail.wanted = readAddress(this).get(DETAIL_PARAM) || null;
         if (this.isKeyset()) {
           this.page = 1;
           // A cursor the server did not follow on this first paint (refused, or its rows are gone) leaves the address.
-          if (this.cursor && !this.meta.keyset.hasPrev) {
+          // A detached grid was painted without the address, and one that waits to be seen without its rows: their
+          // cursor has not been tried yet.
+          if (this.cursor && !this.meta.keyset.hasPrev && !this.isDetached() && !this.pending) {
             this.cursor = '';
             writeAddress(this);
           }
@@ -586,8 +807,8 @@
           this.cursor = '';
         }
         this.selectionScope = this.$el.dataset.selectionScope === 'page' ? 'page' : 'all';
-        selectionState(id).query = selectionQuery(this);
-        selectionState(id).visible = new Set(this.currentPageIds());
+        record.selection.query = selectionQuery(this);
+        record.selection.visible = new Set(this.currentPageIds());
         this.$watch('selected', () => this.syncSelection());
         this.applyHeaderVisibility();
         this.loadPinnedState();
@@ -597,8 +818,7 @@
 
         // Every listener outside the grid's own markup goes away with the component (destroy): a host that swaps pages
         // with htmx starts a new grid on each visit, and the old one must not keep answering window/document events.
-        this.listeners = new AbortController();
-        const { signal } = this.listeners;
+        const { signal } = record.life;
         window.addEventListener('resize', () => this.applyPinnedOffsets(), { signal });
 
         // The filter popover is position:fixed (see positionPopover), so it must follow its
@@ -609,12 +829,12 @@
         window.addEventListener('resize', followPopover, { signal });
         window.addEventListener('scroll', followPopover, { capture: true, passive: true, signal });
 
-        if (this.isVirtual()) {
+        if (this.isVirtual() && !this.pending) {
           // The server's first render is block 0 only when it used the block size on page 1
           // (a link or saved view may carry another pageSize): otherwise ask for block 0.
           const body = document.getElementById(`${this.id}-body`);
           if (this.page === 1 && this.meta.pageSize === this.virtualCfg.blockSize) {
-            if (body) nextFrame(() => this.virtualReset(body));
+            if (body) nextFrame(whileAlive(record, () => this.virtualReset(body)));
           } else {
             this.refresh();
           }
@@ -639,12 +859,18 @@
         //   netgrid:clear-selection  empties the selection.
         //   netgrid:busy             { busy: true|false } disables the selection bar while the host
         //                            works; the selection itself is left alone.
+        //   netgrid:activate         loads a grid that waits to be seen (WithDeferredLoad) now: the host
+        //                            showed its tab. Nothing for a grid that already has its rows.
         const onHostMessage = (type, data) => {
           if (data?.grid && data.grid !== this.id) return;
-          if (type === 'netgrid:refresh') {
+          if (type === 'netgrid:activate') {
+            this.activate();
+          } else if (type === 'netgrid:refresh') {
+            // A grid still waiting to be seen has nothing to refresh: it loads fresh rows when it is.
+            if (this.pending) return;
             if (data?.keepSelection === false) this.clearSelection();
-            detailStore.get(this.id)?.cache.clear();
-            const sel = selectionState(this.id);
+            record.detail.cache.clear();
+            const sel = record.selection;
             sel.hostRefresh = true;
             this.refresh().finally(() => {
               sel.hostRefresh = false;
@@ -663,19 +889,67 @@
           if (e.origin !== window.location.origin) return;
           if (HOST_EVENTS.includes(e.data?.type)) onHostMessage(e.data.type, e.data);
         }, { signal });
-        nextFrame(() => this.applyPinnedOffsets());
+        nextFrame(whileAlive(record, () => this.applyPinnedOffsets()));
 
         // The shell server-renders flat rows in the default column order. A saved/linked column
         // order or a groupby= deep link needs one refresh to show the requested view.
         if (this.columnOrder?.length || this.groupBy.length || this.hiddenColumns.length ||
             this.effectiveColumnOrder().join(',') !== this.defaultColumnOrder.join(',')) {
           this.applyHeaderOrder();
+          // A grid that waits to be seen sends all of this with its one first request.
+          if (!this.pending) this.refresh();
+          else record.firstWrites = true;
+        } else if (this.isDetached() && !this.pending && this.hasAddressState()) {
+          // The server painted this grid without the address of the page (it is the detail of a row, fetched on
+          // its own): what the address has for it is applied now.
           this.refresh();
         }
 
         // From here on a rewrite of the address with another query is a change of state (netgrid:state). A refresh that
         // init itself started above has already written the address, so it is part of this baseline.
-        announcedQuery.set(id, toParams(this).toString());
+        record.announced = toParams(this).toString();
+
+        if (this.pending) this.awaitVisible();
+        if (this.detailTarget) this.restorePanel();
+        if (record.selection.announced !== '[]') this.syncSelection();
+      },
+
+      isDetached() {
+        return window.__NETGRID__?.detached?.[id] === true;
+      },
+
+      // Whether the address has anything for this grid.
+      hasAddressState() {
+        for (const key of new URLSearchParams(window.location.search).keys()) {
+          if (ownsParam(this, key)) return true;
+        }
+        return false;
+      },
+
+      // A grid that waits to be seen loads the first time its root is on screen: a hidden tab, a closed <details>
+      // and a display:none container do not intersect, and neither does a grid far down the page. Where the browser
+      // cannot tell, it loads at once.
+      awaitVisible() {
+        if (typeof IntersectionObserver === 'undefined') {
+          this.activate();
+          return;
+        }
+
+        const observer = new IntersectionObserver((entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) this.activate();
+        });
+        observer.observe(this.$el);
+        record.visible = observer;
+        record.observers.push(observer);
+      },
+
+      // Loads a grid that was waiting, once: one request with its whole state (what the address says for it, the
+      // saved column order and the hidden columns). It is the first load, not a change: nothing is announced.
+      // Like a grid painted with the page, it leaves the address alone, unless that grid would have written it (a
+      // saved column order, hidden columns, a groupby= link).
+      activate() {
+        if (!this.pending || !record.alive || record.inflight) return;
+        return fetchRows(this, !record.firstWrites);
       },
 
       // The one rule for a column order, the same as the server's (GridRuntime.ResolveColumnOrder):
@@ -1169,8 +1443,30 @@
         await this.refresh();
       },
 
+      // Takes this grid's part of the address. Another live grid that already has it is an error of the page: both
+      // would write the same parameters. A grid that is taking over its own id (an htmx swap, before the old one
+      // is destroyed) takes over the key with it.
+      claimAddress(previous) {
+        const key = urlKeyOf(this);
+        record.urlKey = key;
+        if (key === null) return;
+
+        const holder = urlOwners.get(key);
+        const live = holder && holder !== record && holder.alive && holder.root?.isConnected;
+        if (live && holder.id !== id) {
+          const where = key === ''
+            ? 'the plain parameters of the address (page, sort, filter...)'
+            : `the address parameters under "${key}" (${key}.page, ${key}.sort, ${key}.filter...)`;
+          console.error(`[netgrid] Grids "${holder.id}" and "${id}" both keep their state in ${where}: each overwrites the ` +
+            'other\'s page, sort and filters. Give one of them a prefix of its own with ' +
+            'WithUrlState(GridUrlState.Prefixed("...")), or keep it out of the address with GridUrlState.None.');
+          return;
+        }
+        if (!live || holder === previous) urlOwners.set(key, record);
+      },
+
       seedFromUrl() {
-        this.seedFromParams(new URLSearchParams(window.location.search));
+        this.seedFromParams(readAddress(this));
       },
 
       seedFromParams(params) {
@@ -1350,7 +1646,7 @@
 
         this.applyPinStateAll();
         if (Object.keys(this.columnWidths).length) this.applyColumnWidths();
-        nextFrame(() => this.applyPinnedOffsets());
+        nextFrame(whileAlive(record, () => this.applyPinnedOffsets()));
       },
 
       // Downloads the whole filtered set (every page) in the current view: sort, filters,
@@ -1563,7 +1859,7 @@
             const delta = event.key === 'PageDown' ? 1 : -1;
             event.preventDefault();
             if (this.isVirtual()) {
-              const vs = virtualStore.get(this.id);
+              const vs = record.virtual;
               const card = this.root().querySelector('[data-netgrid-card]');
               const step = Math.max(1, Math.floor((card?.clientHeight ?? 400) / (vs?.rowHeight || 40)) - 1);
               const from = row.dataset.row ? Number(row.dataset.row) : 0;
@@ -1682,9 +1978,9 @@
       // refresh of the same view announces nothing, and neither does the first render. It goes out when the address
       // changes, before the new rows arrive, so the host can load what depends on the filters at the same time.
       announceState(query) {
-        const last = announcedQuery.get(this.id);
+        const last = record.announced;
         if (last === undefined || last === query) return;
-        announcedQuery.set(this.id, query);
+        record.announced = query;
         this.notifyHost('netgrid:state', this.stateDetail(query));
       },
 
@@ -1706,7 +2002,8 @@
           page: this.page,
           pageSize: this.pageSize,
           cursor: this.cursor || '',
-          groupBy: [...this.groupBy]
+          groupBy: [...this.groupBy],
+          urlPrefix: this.urlPrefix || null
         };
       },
 
@@ -1747,8 +2044,12 @@
       toggleDetail(row) {
         const url = row?.dataset.detail;
         if (!url) return;
+        if (this.detailTarget) {
+          this.togglePanel(row, url);
+          return;
+        }
 
-        const ds = detailState(this.id);
+        const ds = record.detail;
         const next = row.nextElementSibling;
         if (next?.hasAttribute('data-detail-row')) {
           ds.open.delete(url);
@@ -1787,7 +2088,7 @@
 
       async loadDetail(url) {
         if (!url) return;
-        const ds = detailState(this.id);
+        const ds = record.detail;
         this.detailPanels(url).forEach((panel) => this.detailStatus(panel, false));
         if (ds.inflight.has(url)) return;                            // its result fills every panel
 
@@ -1797,10 +2098,11 @@
           const response = await fetch(url, { headers: { 'X-NetGrid-Detail': 'true' }, signal: controller.signal });
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const html = await response.text();
+          if (!record.alive || controller.signal.aborted) return;
           cacheDetail(ds, url, html);
           this.detailPanels(url).forEach((panel) => this.fillDetail(panel, html));
         } catch (error) {
-          if (error?.name === 'AbortError') return;
+          if (error?.name === 'AbortError' || !record.alive) return;
           console.error('[netgrid] detail fetch failed:', error);
           this.detailPanels(url).forEach((panel) => this.detailStatus(panel, true));
         } finally {
@@ -1809,6 +2111,11 @@
       },
 
       detailPanels(url) {
+        if (this.detailTarget) {
+          const container = record.detail.open.has(url) ? this.panelElement(false) : null;
+          return container ? [container] : [];
+        }
+
         const body = document.getElementById(`${this.id}-body`);
         return Array.from(body?.querySelectorAll('tr[data-detail-row]') ?? [])
           .filter((row) => row.dataset.for === url)
@@ -1826,7 +2133,13 @@
           retry.type = 'button';
           retry.setAttribute('data-detail-retry', '');
           retry.textContent = L('detail.retry');
+          // In a row the grid's own body hears the click (onRowClick); a panel is outside the grid.
+          if (this.detailTarget) retry.addEventListener('click', () => this.loadDetail(this.activeDetail()));
           status.append(retry);
+        }
+        if (this.detailTarget) {
+          releaseGrids(panel);
+          panelHolds.delete(panel);
         }
         panel.replaceChildren(status);
         this.remeasureVirtual();
@@ -1835,6 +2148,14 @@
       // The fragment is the host's own markup (same trust as a RawCellHtml cell); hx-* attributes in
       // it work, and Alpine picks up any x-data on its own.
       fillDetail(panel, html) {
+        if (this.detailTarget) {
+          const url = this.activeDetail();
+          releaseGrids(panel);
+          // A detail the user opened starts clean. One opened from the address (a reload, a link) is the other way
+          // round: what the address has for the grids in it is theirs to apply.
+          if (record.detail.restored !== url) this.dropFragmentState(html);
+          panelHolds.set(panel, url);
+        }
         panel.innerHTML = html;
         applySizes(panel);
         if (typeof htmx !== 'undefined') htmx.process(panel);
@@ -1848,8 +2169,15 @@
       // New rows replaced the open ones: re-open those still wanted (from the cache when possible).
       // A paged grid forgets rows that left the page; virtual scroll keeps them for when they return.
       restoreDetails(prune) {
-        const ds = detailStore.get(this.id);
-        if (!ds || ds.open.size === 0) return;
+        const ds = record.detail;
+        if (this.detailTarget) {
+          // The panel is not in the rows: new rows only need the active one marked again. A row that left the page
+          // leaves the panel as it is.
+          if (ds.wanted) this.restorePanel();
+          else this.markActiveRow();
+          return;
+        }
+        if (ds.open.size === 0) return;
 
         const body = document.getElementById(`${this.id}-body`);
         const present = new Set();
@@ -1866,6 +2194,145 @@
           ds.open.delete(url);
           ds.inflight.get(url)?.abort();
         }
+      },
+
+      // ---- Master and detail: the detail in a panel of the page ------------------------------------------
+      // With a target (WithRowDetail(url, target)) the fragment of a row goes to that element of the host page, not
+      // under the row, and one row is active at a time: record.detail.open holds at most its URL. The loading and
+      // error lines, the cache and the cancelling are the ones of the detail in a row (loadDetail, detailStatus,
+      // fillDetail work on the panel through detailPanels).
+
+      activeDetail() {
+        if (!this.detailTarget) return '';
+        const [url] = record.detail.open;
+        return url ?? '';
+      },
+
+      // What this grid has under `detail` in the address: the active row, or the one the address named and the grid
+      // has not settled yet (it has no rows, or it is starting and already asking for them again).
+      addressDetail() {
+        return this.activeDetail() || record.detail.wanted || '';
+      },
+
+      // The grids a fragment brings say which part of the address is theirs (their state block). What the address
+      // still has there was written for the detail of another row by a grid that is no longer here to take it away
+      // (the page was reloaded and that row is gone, or its fragment had not arrived): it goes before this fragment
+      // is put in the panel, so a sort, a filter or a page chosen for one row is never applied to another. A prefix
+      // a live grid of the page has is that grid's and stays.
+      dropFragmentState(html) {
+        const prefixes = [];
+        const blocks = /<template data-netgrid-state[^>]*>([\s\S]*?)<\/template>/g;
+        for (let block = blocks.exec(html); block; block = blocks.exec(html)) {
+          const prefix = /"url":\{"prefix":"([A-Za-z][A-Za-z0-9_-]{0,31})"\}/.exec(block[1])?.[1];
+          if (prefix && !urlOwners.get(prefix)?.alive) prefixes.push(prefix);
+        }
+        if (prefixes.length === 0) return;
+
+        const stale = (key) => prefixes.some((prefix) => {
+          if (!key.startsWith(prefix + '.')) return false;
+          const name = key.slice(prefix.length + 1);
+          return GRID_PARAMS.has(name) || name === DETAIL_PARAM;
+        });
+        if (!Array.from(new URLSearchParams(window.location.search).keys()).some(stale)) return;
+        putAddress(this, ownAddress(this), true, stale);
+      },
+
+      // The element the detail goes to. Missing is an error of the page, said once per attempt to use it.
+      panelElement(report) {
+        let container = null;
+        try {
+          container = document.querySelector(this.detailTarget);
+        } catch {
+          container = null;                                          // not a selector
+        }
+        if (!container && report) {
+          console.error(`[netgrid] Grid "${id}": the element for the detail of its rows, "${this.detailTarget}", is not on ` +
+            'this page. WithRowDetail(url, target) needs an element the page renders outside the grid.');
+        }
+        return container;
+      },
+
+      togglePanel(row, url) {
+        const container = this.panelElement(true);
+        if (!container) return;
+
+        const closing = record.detail.open.has(url);
+        this.clearPanel(container);
+        if (!closing) {
+          record.detail.open.add(url);
+          this.showPanel(container, url);
+        }
+
+        this.markActiveRow();
+        putAddress(this, ownAddress(this));
+        this.notifyHost('netgrid:detail', { grid: this.id, url, key: row.dataset.detailKey ?? null, open: !closing });
+      },
+
+      // Nothing active and nothing in the panel: what was being fetched for it is cancelled, and the grids it held
+      // are ended.
+      clearPanel(container) {
+        const ds = record.detail;
+        for (const url of ds.open) {
+          ds.inflight.get(url)?.abort();
+          ds.inflight.delete(url);                                  // asked for again at once, it is fetched again
+        }
+        ds.open.clear();
+        ds.restored = null;
+        releaseGrids(container);
+        panelHolds.delete(container);
+        container.replaceChildren();
+      },
+
+      showPanel(container, url) {
+        const ds = record.detail;
+        if (ds.cache.has(url)) {
+          const html = ds.cache.get(url);
+          cacheDetail(ds, url, html);                                // most recently used
+          this.fillDetail(container, html);
+        } else {
+          this.loadDetail(url);
+        }
+      },
+
+      // The row whose detail is in the panel says so (the themes highlight it; its expander reads as open).
+      markActiveRow() {
+        const active = this.activeDetail();
+        const body = document.getElementById(`${this.id}-body`);
+        body?.querySelectorAll('tr[data-detail]').forEach((row) => {
+          const on = active !== '' && row.dataset.detail === active;
+          if (on) row.setAttribute('data-detail-active', '');
+          else row.removeAttribute('data-detail-active');
+          this.setDetailExpanded(row, on);
+        });
+      },
+
+      // The address names the active row (a reload, a link). It is opened again only when a row the server rendered
+      // has exactly that URL: what is fetched and put in the page comes from the row, never from the address, so a
+      // link made by hand cannot make the page load another URL. Anything else is dropped from the address.
+      // The address is read once, as the grid starts (record.detail.wanted), and the grid keeps writing that value
+      // until it is settled here: a grid that asks for its rows again while it starts (a saved column order) must
+      // not lose it. A master that waits to be seen has no rows yet: it is settled when they arrive (restoreDetails).
+      restorePanel() {
+        const ds = record.detail;
+        const wanted = ds.wanted;
+        if (!wanted || this.pending) return;
+        ds.wanted = null;
+
+        const body = document.getElementById(`${this.id}-body`);
+        const row = Array.from(body?.querySelectorAll('tr[data-detail]') ?? []).find((r) => r.dataset.detail === wanted);
+        const container = row ? this.panelElement(true) : null;
+        if (!container) {
+          putAddress(this, ownAddress(this));                        // the parameter goes; nothing else changes
+          return;
+        }
+
+        // The address already says it: it is not written again.
+        ds.open.add(wanted);
+        ds.restored = wanted;
+        // A master that was replaced on its own finds its detail still in the panel: it is not fetched again, and
+        // the grid in it keeps its state.
+        if (panelHolds.get(container) !== wanted || !container.innerHTML) this.showPanel(container, wanted);
+        this.markActiveRow();
       },
 
       // The detail cell spans every visible column, and its panel is as wide as the card's viewport
@@ -1889,7 +2356,7 @@
       // changes its block's height.
       remeasureVirtual() {
         if (!this.isVirtual()) return;
-        const vs = virtualStore.get(this.id);
+        const vs = record.virtual;
         const body = document.getElementById(`${this.id}-body`);
         if (vs && body) this.measureVirtualBlocks(vs, body);
       },
@@ -1904,8 +2371,7 @@
       },
 
       virtualReset(body) {
-        const previous = virtualStore.get(this.id);
-        previous?.controller.abort();
+        record.virtual?.controller.abort();
 
         const rows = Array.from(body.querySelectorAll('tr[data-row]'));
         const rowHeight = rows.length
@@ -1922,7 +2388,7 @@
           last: 0,
           framed: false
         };
-        virtualStore.set(this.id, vs);
+        record.virtual = vs;
 
         const card = this.root().querySelector('[data-netgrid-card]');
         if (card) card.scrollTop = 0;
@@ -1942,17 +2408,17 @@
 
       onVirtualScroll() {
         if (!this.isVirtual()) return;
-        const vs = virtualStore.get(this.id);
+        const vs = record.virtual;
         if (!vs || vs.framed) return;
         vs.framed = true;
-        nextFrame(() => {
+        nextFrame(whileAlive(record, () => {
           vs.framed = false;
           this.updateVirtualWindow();
-        });
+        }));
       },
 
       updateVirtualWindow() {
-        const vs = virtualStore.get(this.id);
+        const vs = record.virtual;
         const card = this.root().querySelector('[data-netgrid-card]');
         if (!vs || !card) return;
 
@@ -1989,7 +2455,7 @@
       },
 
       async loadVirtualBlock(block) {
-        const vs = virtualStore.get(this.id);
+        const vs = record.virtual;
         if (!vs || vs.pending.has(block) || vs.blocks.has(block)) return;
         vs.pending.add(block);
 
@@ -2005,7 +2471,7 @@
           });
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const html = await response.text();
-          if (virtualStore.get(this.id) !== vs) return;   // the query changed meanwhile
+          if (record.virtual !== vs) return;   // the query changed meanwhile, or the grid is gone
           vs.blocks.set(block, html);
         } catch (error) {
           if (error?.name !== 'AbortError') console.error('[netgrid] block fetch failed:', error);
@@ -2017,7 +2483,7 @@
       },
 
       renderVirtual() {
-        const vs = virtualStore.get(this.id);
+        const vs = record.virtual;
         const body = document.getElementById(`${this.id}-body`);
         if (!vs || !body) return;
 
@@ -2092,7 +2558,7 @@
           return;
         }
 
-        const vs = virtualStore.get(this.id);
+        const vs = record.virtual;
         const card = this.root().querySelector('[data-netgrid-card]');
         if (!vs || !card) return;
 
@@ -2171,7 +2637,7 @@
         this.editingFrom = range[0];
         this.editingTo = range[1];
         this.listSearch = '';
-        clearTimeout(listTimers.get(this.id));
+        clearTimeout(record.listTimer);
 
         if (this.columnInfo(field)?.mode === 'list') {
           this.listItems[field] = null;
@@ -2180,7 +2646,7 @@
           this.loadListValues(field);
         }
 
-        requestAnimationFrame(() => this.positionPopover(field));
+        requestAnimationFrame(whileAlive(record, () => this.positionPopover(field)));
       },
 
       // The list of one column's values. `search` is sent to the server, which looks for it among all the values, not
@@ -2192,11 +2658,14 @@
         if (search) params.set('search', search);
         const query = params.toString();
         try {
-          const response = await fetch(`${PREFIX(this.id)}/${this.id}/values?field=${encodeURIComponent(field)}${query ? '&' + query : ''}`);
+          // Cancelled with the grid, never before: an answer for what was typed earlier is told apart below.
+          const response = await fetch(`${PREFIX(this.id)}/${this.id}/values?field=${encodeURIComponent(field)}${query ? '&' + query : ''}`, {
+            signal: record.life.signal
+          });
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = await response.json();
 
-          if (this.editing !== field) return;
+          if (!record.alive || this.editing !== field) return;
           // A slower answer for what was typed before must not replace the list of what is typed now.
           if ((search || '') !== this.listServerSearch(field)) return;
 
@@ -2246,6 +2715,7 @@
             search: search || ''
           };
         } catch (error) {
+          if (error?.name === 'AbortError' || !record.alive) return;
           console.error('[netgrid] value list failed:', error);
           this.listItems[field] = [];
         }
@@ -2265,13 +2735,13 @@
       // after the user stops typing.
       onListSearch(field) {
         if (!this.listMeta[field]?.remote) return;
-        clearTimeout(listTimers.get(this.id));
-        listTimers.set(this.id, setTimeout(() => {
+        clearTimeout(record.listTimer);
+        record.listTimer = setTimeout(() => {
           if (this.editing !== field) return;
           const search = this.listSearch.trim();
           this.listRequested[field] = search;
           this.loadListValues(field, search);
-        }, 250));
+        }, 250);
       },
 
       visibleListItems(field) {
@@ -2326,6 +2796,7 @@
             if (this.editing === field) this.positionPopover(field);
           });
           popover.__ngResize.observe(popover);
+          record.observers.push(popover.__ngResize);
         }
 
         const GAP = 8;
@@ -2521,7 +2992,7 @@
       //     moved or hidden, a group collapsed) keeps it, minus the keys that are gone.
       // Virtual scroll loads the rows of one query in blocks, so there nothing is pruned.
       afterRowsSwap() {
-        const sel = selectionState(this.id);
+        const sel = record.selection;
         const query = selectionQuery(this);
         const live = new Set(this.currentPageIds());
         const sameQuery = query === sel.query;
@@ -2542,7 +3013,7 @@
       // Recomputes which bulk actions every selected row admits and, when the selection really
       // changed, raises netgrid:selection with { grid, keys, count }.
       syncSelection() {
-        const sel = selectionState(this.id);
+        const sel = record.selection;
         const body = document.getElementById(`${this.id}-body`);
         const rows = new Map();
         for (const row of body?.querySelectorAll('tr[data-id]') ?? []) rows.set(row.dataset.id, row.dataset.bulk);
@@ -2568,11 +3039,9 @@
       },
 
       // Alpine calls it when the component's tree is removed (an htmx swap through alpine-compat, a page change).
+      // Everything this grid left running ends here, and only this grid's: see teardownInstance.
       destroy() {
-        this.listeners?.abort();
-        announcedQuery.delete(this.id);
-        clearTimeout(listTimers.get(this.id));
-        listTimers.delete(this.id);
+        teardownInstance(id, record);
       },
 
       toggleTheme() {
@@ -2583,7 +3052,9 @@
           /* storage unavailable; theme stays session-only */
         }
       }
-    }));
+    });
+
+    Alpine.data('netgrid', (id) => component(id, newInstance(id)));
   };
 
   if (window.Alpine) {
@@ -2595,4 +3066,7 @@
   // Global state (prefix, locale) before any grid starts: PREFIX() is read outside the component too.
   readState();
   applyBrand();
+
+  // What the runtime is keeping, for a test or a console: how many grids are alive.
+  window.__NETGRID__.debug = () => ({ instances: instances.size, urlKeys: [...urlOwners.keys()] });
 })();
