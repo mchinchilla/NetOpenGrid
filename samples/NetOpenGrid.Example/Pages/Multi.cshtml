@@ -1,0 +1,81 @@
+@page "/multi"
+@using Microsoft.AspNetCore.Html
+@using NetOpenGrid.Application.Options
+@using NetOpenGrid.Infrastructure.Binding
+@using NetOpenGrid.Infrastructure.Runtime
+@using NetOpenGrid.Infrastructure.Assets
+@inject IServiceProvider Services
+@{
+    Layout = null;
+
+    // One set of request values for the whole page: every grid reads its own part of the query string.
+    //   products    the plain parameters                 ?sort=price:asc
+    //   orders      a prefix given here, for this page   ?orders.filter=status:equals:pending
+    //   the rest    a prefix from their registration     ?customers.sort=…  ?countries.detail=…
+    // Two grids that would read the same parameters are reported in the log and in the browser console.
+    var values = Request.ToGridRequestValues();
+    async Task<HtmlString> Grid(string id, GridUrlState? urlState = null) => new(
+        await Services.GetRequiredKeyedService<IGridRuntime>(id)
+            .RenderFragmentAsync(urlState is null ? values : values.WithUrlState(urlState), HttpContext.RequestAborted));
+
+    var products = await Grid("products");
+    var orders = await Grid("orders", GridUrlState.Prefixed("orders"));
+
+    // Deferred grids: rendered here without a query, as a "Loading…" row. Each asks for its rows when it is seen.
+    var topCustomers = await Grid("top-customers");
+    var topCities = await Grid("top-cities");
+    var topProducts = await Grid("top-products");
+
+    var countries = await Grid("countries");
+}
+@* Several grids in one host page, under the same strict CSP as /strict (no inline scripts or styles), with htmx 2 and
+   the Alpine CSP build the host already loads. *@
+<!DOCTYPE html>
+<html lang="en" hx-ext="alpine-compat">
+<head>
+    <meta charset="utf-8" />
+    <meta name="htmx-config" content='{"allowEval":false,"attributesToSettle":[],"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true,"scrollBehavior":"instant"}' />
+    <title>Several grids · NetOpenGrid example</title>
+    <script src="/strict/strict.js?v=6"></script>
+    <script src="/strict/multi.js?v=1" defer></script>
+    <link rel="stylesheet" href="/_netgrid/css/netopengrid-grid.css?v=@EmbeddedGridAssets.Themes["grid"].Version" />
+    <link rel="stylesheet" href="/strict/strict.css?v=2" />
+    <script src="/strict/htmx-2.0.11.min.js" defer></script>
+    <script src="/strict/alpine-compat-1.0.0.js" defer></script>
+    <script src="/_netgrid/netopengrid.js?v=@EmbeddedGridAssets.ClientRuntime.Version" defer></script>
+    <script src="/strict/alpine-csp-3.17.4.min.js" defer></script>
+</head>
+<body>
+    <h1>Several grids in one page</h1>
+    <p>
+        <a href="/">Back to the examples</a> ·
+        <a href="/strict">Strict CSP page</a> ·
+        <a href="/multi">This page without parameters</a>
+    </p>
+    <p class="multi-log" role="status">Last event: <span data-multi-log>none yet</span></p>
+
+    <h2>Master and detail</h2>
+    <p>Activate a country (its arrow, a click on the row, or Enter): its orders load in the panel under the grid.</p>
+    <section class="strict-grid">@countries</section>
+    @* The panel. The page renders it empty; the master fills it, replaces it and empties it. *@
+    <section id="country-orders" class="multi-panel"></section>
+
+    <h2>Tabs</h2>
+    <p>
+        Only the grid of the tab on screen has asked for its rows.
+        <button type="button" data-multi-activate>Load the hidden ones now</button>
+    </p>
+    <div class="multi-tabs" role="tablist" aria-label="Top 10">
+        <button type="button" role="tab" id="tab-customers" aria-controls="panel-customers" aria-selected="true">Customers</button>
+        <button type="button" role="tab" id="tab-cities" aria-controls="panel-cities" aria-selected="false" tabindex="-1">Cities</button>
+        <button type="button" role="tab" id="tab-products" aria-controls="panel-products" aria-selected="false" tabindex="-1">Products</button>
+    </div>
+    <section class="strict-grid" role="tabpanel" id="panel-customers" aria-labelledby="tab-customers">@topCustomers</section>
+    <section class="strict-grid" role="tabpanel" id="panel-cities" aria-labelledby="tab-cities" hidden>@topCities</section>
+    <section class="strict-grid" role="tabpanel" id="panel-products" aria-labelledby="tab-products" hidden>@topProducts</section>
+
+    <h2>Two grids, one under the other</h2>
+    <section class="strict-grid">@products</section>
+    <section class="strict-grid">@orders</section>
+</body>
+</html>
