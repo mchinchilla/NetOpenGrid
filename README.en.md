@@ -605,7 +605,9 @@ alone (`StartedAt <= @p0`) is redundant for the result and is there for the plan
 an `OR` as an index range (it would walk the index from its start, which costs as much as the `OFFSET`);
 with the bound the scan starts at the cursor. With `GridKeysetNulls.Explicit` and a nullable key the index
 that serves it is an expression index, `((col IS NULL), col)`; on PostgreSQL declare `Largest` and a plain
-index is enough.
+index is enough. With `NpgsqlGridDataSource<T>` the order is written `col ASC NULLS LAST`, which a plain index
+on the column serves (a `DESC` index is `NULLS FIRST`: the descending order with `Explicit` needs
+`col DESC NULLS LAST`).
 
 When the first key of the order is nullable (the user sorted by a column with NULLs), what follows the
 cursor is **two stretches** of the index: the values past it and then the NULLs, or the NULLs past it and
@@ -621,9 +623,36 @@ declared order over non-nullable keys (`StartedAt`, `Id`) is always one query pe
 
 **Your own sources.** Keyset paging is implemented by the data source: `IGridKeysetSource<T>.LoadKeysetAsync`
 returns a `PageResult<T>` with `Keyset` (`GridKeysetPage`: `HasPrevious`, `HasNext`, the cursors, the kind
-of count). `EFCoreGridDataSource<T>` implements it; a grid with `WithKeysetPaging` over a source that does
-not fails at startup. `GridKeysetPlan<T>` (the total order, reading and writing the cursor) is public for
-anyone implementing it over another engine.
+of count). `EFCoreGridDataSource<T>` and `NpgsqlGridDataSource<T>` implement it; a grid with `WithKeysetPaging`
+over a source that does not fails at startup. `GridKeysetPlan<T>` (the total order, reading and writing the
+cursor) is public for anyone implementing it over another engine.
+
+**With Npgsql (1.9.0).** `NpgsqlGridDataSource<T>` writes the same `ORDER BY`, the same bounds and the same two
+segments in SQL, over the expressions of your `GridSqlMap`. Each sortable column comes from `Columns`, and each
+declared key from the column whose `OutputAlias` is the key's property (`Id` → `AS "Id"`), or from
+`KeyColumns` when it is not a column of the grid:
+
+```csharp
+var map = new GridSqlMap(
+    Projection: @"SELECT c.id AS ""Id"", c.started_at AS ""StartedAt"", … FROM calls c",
+    BaseWhere: "TRUE",
+    Columns: new Dictionary<string, GridSqlColumn>
+    {
+        ["startedAt"] = new("c.started_at", typeof(DateTime), "StartedAt"),
+        ["destination"] = new("c.destination", typeof(string), "Destination", Searchable: true),
+    },
+    DefaultOrderBy: "c.id")
+{
+    KeyColumns = new Dictionary<string, string> { ["Id"] = "c.id" },   // a key that is not a grid column
+};
+```
+
+The constructor checks that every sortable column and every key has SQL, and throws
+`GridConfigurationException` naming the one that does not. On PostgreSQL the NULLs are spelled out in the order
+(`NULLS FIRST` / `NULLS LAST`), so all three `GridKeysetNulls` modes give the order they name; with `Largest`
+the order matches a plain index. The export of a keyset grid reads everything in one query
+(`IGridStreamingSource<T>`). A cursor the database refuses is answered with the first page, inside the scope
+below too: the read runs in a `SAVEPOINT`, because an error aborts the transaction.
 
 ---
 
@@ -683,6 +712,35 @@ var html = await runtime.RenderFragmentAsync(Request.ToGridRequestValues(), ct);
 | 🛂 **Identifying is not authorizing** | The parameter says *which* tenant the URL asks for. Whether the user may see it is up to your authorization, on the builder `MapNetOpenGrid` returns and on your page. |
 
 The repo's sample has it end to end: `samples/NetOpenGrid.Example` → `/c/acme/calls` (grid `calls` in `Program.cs`, page `Pages/Calls.cshtml`).
+
+### 🔐 Row-level security with Npgsql (1.9.0)
+
+When the database isolates tenants with RLS policies that read a transaction setting
+(`current_setting('app.tenant_id')`), the Npgsql data source has to set it before each query. A **scope**
+(`NpgsqlGridScope`) does it: with one, every call opens a transaction, runs the scope, then all of its
+commands (count, page, values, groups, totals, keyset, export), and commits when it is done.
+
+```csharp
+(sp, opts) => new NpgsqlGridDataSource<Invoice>(dataSource, map, opts,
+    static async (connection, transaction, query, ct) =>
+    {
+        // The user's tenant, from the request's services: never from the route or the query.
+        var tenant = query.Context.Services.GetRequiredService<IHttpContextAccessor>()
+            .HttpContext!.User.FindFirst("tenant_id")!.Value;
+        await using var cmd = new NpgsqlCommand("SELECT set_config('app.tenant_id', $1, true)", connection, transaction)
+        {
+            Parameters = { new() { Value = tenant } }
+        };
+        await cmd.ExecuteNonQueryAsync(ct);
+    })
+```
+
+| Rule | Detail |
+|---|---|
+| ⏱️ **How long it lasts** | `set_config(…, true)` is a setting's `SET LOCAL`: it ends with the transaction. The connection goes back to the pool without the tenant, and the next request does not inherit it. |
+| 💥 **If the scope fails** | The call fails without reading anything, and the connection goes back to the pool clean. |
+| 🚫 **Without a scope** | Everything is as in 1.8: one connection per call, with no transaction. |
+| 🧪 **Testing it for real** | A superuser, or a role with `BYPASSRLS`, skips the policies. Test with the application's role and `FORCE ROW LEVEL SECURITY` on the table. |
 
 ---
 
@@ -1875,6 +1933,7 @@ NOG_TEST_POSTGRES="Host=localhost;Port=5432;Username=postgres;Password=…;Datab
 - [x] `EFCoreGridDataSource<T>`: filter/sort push-down to SQL reusing the same strategies
 - [x] `NpgsqlGridDataSource<T>`: PostgreSQL push-down via `GridSqlMap` / `GridSqlBuilder`
   - [x] `GridSqlMap.CountCap`: capped count (`TotalCountIsCapped`, pager "more than N"); `GridSqlMap.SearchPredicateSql`: custom search predicate using `@q`, replacing the OR over `Searchable` columns. Virtual-scroll grids never use the cap (exact count). (1.4.0)
+  - [x] Per-call scope (`NpgsqlGridScope`, one transaction for row-level security) and keyset paging with `GridSqlMap.KeyColumns`. (1.9.0)
 - [x] Excel-style filters with per-value counts
 - [x] Pinned and reorderable columns
 - [x] Client label i18n

@@ -3,6 +3,40 @@
 Los paquetes `NetOpenGrid`, `NetOpenGrid.Infrastructure`, `NetOpenGrid.Application`, `NetOpenGrid.Domain`,
 `NetOpenGrid.Persistence.EFCore` y `NetOpenGrid.Persistence.Npgsql` comparten número de versión.
 
+## 1.9.0
+
+Row-level security y paginación keyset en `NetOpenGrid.Persistence.Npgsql`. Todo es aditivo y se activa por
+opción, salvo el export (ver «Cambios de comportamiento»). La documentación está en el
+[README](README.md#-row-level-security-con-npgsql-190) ([inglés](README.en.md#-row-level-security-with-npgsql-190)).
+
+### Nuevo
+
+- **Ámbito por llamada:** `NpgsqlGridScope` y el constructor
+  `NpgsqlGridDataSource<T>(dataSource, map, options, scope)`. Con un ámbito, cada llamada (filas, valores,
+  grupos, totales, keyset, export) abre una transacción, corre el ámbito (típicamente
+  `SELECT set_config('app.tenant_id', …, true)` con el tenant que saca de `GridQuery.Context`) y después todos
+  sus comandos, y confirma al terminar. El parámetro termina con la transacción: una conexión del pool nunca
+  lleva el tenant de un request al siguiente. Un ámbito que lanza hace fallar la llamada sin leer nada.
+- **Paginación keyset:** `NpgsqlGridDataSource<T>` implementa `IGridKeysetSource<T>` y `IGridStreamingSource<T>`,
+  con el mismo orden, cotas, dos tramos para una primera clave anulable, cursor rechazado y conteo acotado
+  (`WithCountCap`) que la fuente de EF Core. Los NULL van explícitos en el `ORDER BY` (`NULLS FIRST` /
+  `NULLS LAST`). Un cursor cuyos valores la base rechaza se responde con la primera página; dentro de un ámbito,
+  la lectura va en un `SAVEPOINT` para que la transacción siga viva. Si es Npgsql el que no puede escribir un
+  valor (un `DateTimeOffset` con offset distinto de cero para un `timestamptz`), rompe la conexión, y la página
+  se relee en una conexión nueva, con el ámbito otra vez.
+- **`GridSqlMap.KeyColumns`:** el SQL de una clave keyset que no es columna del grid. Una clave que sí lo es se
+  encuentra por su `OutputAlias`. El constructor del data source valida que cada columna ordenable y cada clave
+  tengan SQL (`GridConfigurationException` con el nombre).
+- **Mapeo de filas:** un `timestamptz` llena una propiedad `DateTimeOffset` (offset cero) y un entero llena una
+  propiedad enum. Antes las dos fallaban al mapear.
+
+### Cambios de comportamiento
+
+- **Export de un grid Npgsql paginado:** el data source implementa ahora `IGridStreamingSource<T>`, así que el
+  export lee todo lo filtrado en una sola consulta ordenada, en lugar de páginas con `OFFSET`, y el total que
+  decide si pasa de `MaxExportRows` se cuenta hasta `MaxExportRows + 1` (`SELECT count(*) FROM (… LIMIT n+1)`),
+  no entero. Es lo que ya hacía `EFCoreGridDataSource<T>`. El archivo tiene las mismas filas, en el mismo orden.
+
 ## 1.8.0
 
 Varios grids en una misma página: cada uno con su parte de la URL, uno como detalle de otro, y los que no se

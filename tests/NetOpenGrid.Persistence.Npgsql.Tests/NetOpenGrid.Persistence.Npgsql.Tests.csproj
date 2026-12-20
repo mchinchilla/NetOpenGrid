@@ -11,5 +11,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src/NetOpenGrid.Application/NetOpenGrid.Application.csproj" />
     <ProjectReference Include="../../src/NetOpenGrid.Persistence.Npgsql/NetOpenGrid.Persistence.Npgsql.csproj" />
+    <ProjectReference Include="../../src/NetOpenGrid.Infrastructure/NetOpenGrid.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

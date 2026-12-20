@@ -87,20 +87,50 @@ namespace NetOpenGrid.Persistence.Npgsql;
 /// <see cref="ArgumentException"/> that <c>ErrorHandlingMiddleware</c> would otherwise map to an
 /// HTTP 400 as if it were bad client input, when it is really an internal projection/DTO
 /// mismatch.</para>
+///
+/// <para><b>Scope (row-level security).</b> Built with an <see cref="NpgsqlGridScope"/>, every call
+/// runs inside one transaction that starts with the scope: the host sets what its policies read
+/// (<c>SELECT set_config('app.tenant_id', …, true)</c>, the <c>SET LOCAL</c> of a parameter) from
+/// <see cref="GridQuery.Context"/>, and every command of the call (counts, page, value lists,
+/// groups, totals, keyset pages, exports) runs after it in that transaction. The setting ends with
+/// the transaction, so a pooled connection never carries one request's tenant into the next. A
+/// scope that throws fails the call before anything is read. Without a scope a call runs as before,
+/// on a connection with no transaction.</para>
+///
+/// <para><b>Keyset paging.</b> A grid with <c>WithKeysetPaging</c> is served by
+/// <see cref="LoadKeysetAsync"/>: the sort columns come from the map's <see cref="GridSqlMap.Columns"/>
+/// and a declared key from the column whose output alias is the key's property, or from
+/// <see cref="GridSqlMap.KeyColumns"/>; the constructor checks that every one of them has SQL. A
+/// cursor whose values the database refuses (a forged token) is answered with the first page,
+/// inside a savepoint when there is a scope: an error aborts a PostgreSQL transaction.</para>
 /// </summary>
-public sealed class NpgsqlGridDataSource<TRow>
-    : IGridDataSource<TRow>, IGridValueCountSource<TRow>, IGridGroupingSource<TRow>, IGridAggregateSource<TRow>
+public sealed partial class NpgsqlGridDataSource<TRow>
+    : IGridDataSource<TRow>, IGridValueCountSource<TRow>, IGridGroupingSource<TRow>, IGridAggregateSource<TRow>,
+      IGridKeysetSource<TRow>, IGridStreamingSource<TRow>
     where TRow : class
 {
     private readonly NpgsqlDataSource _dataSource;
     private readonly GridSqlMap _map;
     private readonly GridOptions<TRow> _options;
+    private readonly NpgsqlGridScope? _scope;
+    private readonly IReadOnlyDictionary<string, string> _keysetParts;
 
     public NpgsqlGridDataSource(NpgsqlDataSource dataSource, GridSqlMap map, GridOptions<TRow> options)
+        : this(dataSource, map, options, scope: null)
+    {
+    }
+
+    /// <summary>
+    /// A source whose every call runs in one transaction that starts with <paramref name="scope"/>
+    /// (see "Scope" in the class remarks). Null runs without a transaction, as the other constructor.
+    /// </summary>
+    public NpgsqlGridDataSource(NpgsqlDataSource dataSource, GridSqlMap map, GridOptions<TRow> options, NpgsqlGridScope? scope)
     {
         _dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
         _map = map ?? throw new ArgumentNullException(nameof(map));
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _scope = scope;
+        _keysetParts = NpgsqlGridKeyset.ResolveParts(map, options);
     }
 
     public async ValueTask<PageResult<TRow>> LoadAsync(GridQuery query, CancellationToken cancellationToken = default)
@@ -110,7 +140,8 @@ public sealed class NpgsqlGridDataSource<TRow>
         var (where, parameters) = GridSqlBuilder.BuildWhere(_map, query, null);
         var orderBy = GridSqlBuilder.BuildOrderBy(_map, query);
 
-        await using var conn = await _dataSource.OpenConnectionAsync(cancellationToken);
+        await using var session = await OpenAsync(query, cancellationToken);
+        var conn = session.Connection;
 
         var useCap = GridSqlBuilder.UsesCap(_map, query);
         var total = await CountAsync(conn, where, parameters, cancellationToken, useCap);
@@ -128,6 +159,8 @@ public sealed class NpgsqlGridDataSource<TRow>
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         var rows = await MapRowsAsync<TRow>(reader, cancellationToken);
 
+        await reader.DisposeAsync();
+        await session.CompleteAsync(cancellationToken);
         return new PageResult<TRow>(rows, total, page, size) { TotalCountIsCapped = capped };
     }
 
@@ -146,7 +179,8 @@ public sealed class NpgsqlGridDataSource<TRow>
         var (where, parameters) = GridSqlBuilder.BuildWhere(_map, context, excludeField: column.Field);
         var alias = sqlColumn.OutputAlias;
 
-        await using var conn = await _dataSource.OpenConnectionAsync(cancellationToken);
+        await using var session = await OpenAsync(context, cancellationToken);
+        var conn = session.Connection;
 
         // Pre-cap distinct count FIRST (sequential on this one connection — no MARS) so the
         // client's "Showing N of M values" truncation banner reports the real M. Reporting
@@ -177,6 +211,8 @@ public sealed class NpgsqlGridDataSource<TRow>
         var rows = await MapRowsAsync<ValueCountRow>(reader, cancellationToken);
 
         var values = rows.Select(r => new GridValueCount(r.Value ?? string.Empty, r.Count)).ToList();
+        await reader.DisposeAsync();
+        await session.CompleteAsync(cancellationToken);
         return new GridValueCounts(values, totalDistinct);
     }
 
@@ -188,7 +224,8 @@ public sealed class NpgsqlGridDataSource<TRow>
         var (where, parameters) = GridSqlBuilder.BuildWhere(_map, query, null);
         var orderBy = GridSqlBuilder.BuildOrderBy(_map, query);
 
-        await using var conn = await _dataSource.OpenConnectionAsync(cancellationToken);
+        await using var session = await OpenAsync(query, cancellationToken);
+        var conn = session.Connection;
 
         // Count FIRST so the cap is enforced without materializing anything (grouping
         // materializes the whole filtered set — spec §5.6).
@@ -221,6 +258,8 @@ public sealed class NpgsqlGridDataSource<TRow>
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         var rows = await MapRowsAsync<TRow>(reader, cancellationToken);
 
+        await reader.DisposeAsync();
+        await session.CompleteAsync(cancellationToken);
         return GridGrouper<TRow>.Group(rows, query, _options);
     }
 
@@ -238,7 +277,8 @@ public sealed class NpgsqlGridDataSource<TRow>
             return GridAggregates.Empty;
         }
 
-        await using var conn = await _dataSource.OpenConnectionAsync(cancellationToken);
+        await using var session = await OpenAsync(query, cancellationToken);
+        var conn = session.Connection;
         await using var cmd = CreateCommand(conn, sql, parameters);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);   // an aggregate SELECT without GROUP BY always returns one row
@@ -260,6 +300,8 @@ public sealed class NpgsqlGridDataSource<TRow>
             };
         }
 
+        await reader.DisposeAsync();
+        await session.CompleteAsync(cancellationToken);
         return new GridAggregates(byField);
     }
 
@@ -341,6 +383,19 @@ public sealed class NpgsqlGridDataSource<TRow>
     private static async Task<List<TEntity>> MapRowsAsync<TEntity>(
         NpgsqlDataReader reader, CancellationToken cancellationToken) where TEntity : class
     {
+        var columns = BindColumns<TEntity>(reader);
+        var rows = new List<TEntity>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(ReadRow<TEntity>(reader, columns));
+        }
+
+        return rows;
+    }
+
+    /// <summary>The reader's columns matched to <typeparamref name="TEntity"/>'s properties, checked both ways once per reader.</summary>
+    private static List<(int Ordinal, PropertyInfo Property)> BindColumns<TEntity>(NpgsqlDataReader reader) where TEntity : class
+    {
         var properties = typeof(TEntity)
             .GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(static p => p.CanWrite)
@@ -376,19 +431,18 @@ public sealed class NpgsqlGridDataSource<TRow>
                 "projection's AS aliases for a typo.");
         }
 
-        var rows = new List<TEntity>();
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            var entity = Activator.CreateInstance<TEntity>();
-            foreach (var (ordinal, property) in columns)
-            {
-                SetPropertyValue(reader, ordinal, property, entity);
-            }
+        return columns;
+    }
 
-            rows.Add(entity);
+    private static TEntity ReadRow<TEntity>(NpgsqlDataReader reader, List<(int Ordinal, PropertyInfo Property)> columns) where TEntity : class
+    {
+        var entity = Activator.CreateInstance<TEntity>();
+        foreach (var (ordinal, property) in columns)
+        {
+            SetPropertyValue(reader, ordinal, property, entity);
         }
 
-        return rows;
+        return entity;
     }
 
     /// <summary>
@@ -442,6 +496,20 @@ public sealed class NpgsqlGridDataSource<TRow>
         if (targetType.IsInstanceOfType(rawValue))
         {
             property.SetValue(entity, rawValue);
+            return;
+        }
+
+        // A timestamptz comes back as a UTC DateTime: the same instant, at offset zero.
+        if (targetType == typeof(DateTimeOffset) && rawValue is DateTime instant)
+        {
+            property.SetValue(entity, new DateTimeOffset(DateTime.SpecifyKind(instant, DateTimeKind.Utc)));
+            return;
+        }
+
+        // An enum stored as its number.
+        if (targetType.IsEnum && rawValue is sbyte or byte or short or ushort or int or uint or long or ulong)
+        {
+            property.SetValue(entity, Enum.ToObject(targetType, rawValue));
             return;
         }
 

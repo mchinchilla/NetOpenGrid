@@ -603,7 +603,9 @@ sus direcciones: `CREATE INDEX ON calls (tenant, started_at DESC, id DESC)`. La 
 clave (`StartedAt <= @p0`) es redundante para el resultado y está ahí por el plan: una base no usa un `OR`
 como rango de índice (lo recorrería desde el principio, que cuesta lo mismo que el `OFFSET`); con la cota
 el recorrido arranca en el cursor. Con `GridKeysetNulls.Explicit` y una clave anulable el índice que sirve
-es de expresión, `((col IS NULL), col)`; en PostgreSQL declara `Largest` y basta el índice normal.
+es de expresión, `((col IS NULL), col)`; en PostgreSQL declara `Largest` y basta el índice normal. Con
+`NpgsqlGridDataSource<T>` el orden se escribe `col ASC NULLS LAST`, que sirve un índice normal sobre la columna
+(un índice `DESC` es `NULLS FIRST`: para el orden descendente con `Explicit` hace falta `col DESC NULLS LAST`).
 
 Cuando la primera clave del orden es anulable (el usuario ordenó por una columna con NULLs), lo que sigue al
 cursor son **dos tramos** del índice: los valores que siguen y después los NULL, o los NULL que siguen y
@@ -619,9 +621,36 @@ El orden declarado sobre claves no anulables (`StartedAt`, `Id`) es siempre una 
 
 **Fuentes propias.** El paginador keyset lo implementa el data source: `IGridKeysetSource<T>.LoadKeysetAsync`
 devuelve un `PageResult<T>` con `Keyset` (`GridKeysetPage`: `HasPrevious`, `HasNext`, cursores, tipo de
-conteo). `EFCoreGridDataSource<T>` lo implementa; un grid con `WithKeysetPaging` sobre una fuente que no lo
-hace falla al arrancar. `GridKeysetPlan<T>` (orden total, lectura y escritura del cursor) es público para
-quien quiera implementarlo sobre otro motor.
+conteo). `EFCoreGridDataSource<T>` y `NpgsqlGridDataSource<T>` lo implementan; un grid con `WithKeysetPaging`
+sobre una fuente que no lo hace falla al arrancar. `GridKeysetPlan<T>` (orden total, lectura y escritura del
+cursor) es público para quien quiera implementarlo sobre otro motor.
+
+**Con Npgsql (1.9.0).** `NpgsqlGridDataSource<T>` escribe el mismo `ORDER BY`, las mismas cotas y los mismos
+dos tramos en SQL, sobre las expresiones de tu `GridSqlMap`. Cada columna ordenable sale de `Columns` y cada
+clave declarada, de la columna cuyo `OutputAlias` es la propiedad de la clave (`Id` → `AS "Id"`) o de
+`KeyColumns` si no es una columna del grid:
+
+```csharp
+var map = new GridSqlMap(
+    Projection: @"SELECT c.id AS ""Id"", c.started_at AS ""StartedAt"", … FROM calls c",
+    BaseWhere: "TRUE",
+    Columns: new Dictionary<string, GridSqlColumn>
+    {
+        ["startedAt"] = new("c.started_at", typeof(DateTime), "StartedAt"),
+        ["destination"] = new("c.destination", typeof(string), "Destination", Searchable: true),
+    },
+    DefaultOrderBy: "c.id")
+{
+    KeyColumns = new Dictionary<string, string> { ["Id"] = "c.id" },   // clave que no es columna del grid
+};
+```
+
+El constructor comprueba que cada columna ordenable y cada clave tengan SQL y, si falta alguna, lanza
+`GridConfigurationException` con su nombre. En PostgreSQL los NULL se escriben explícitos en el orden
+(`NULLS FIRST` / `NULLS LAST`), así que los tres modos de `GridKeysetNulls` dan el orden que dicen; con
+`Largest` el orden coincide con el de un índice normal. El export de un grid keyset lee todo en una sola
+consulta (`IGridStreamingSource<T>`). Un cursor que la base rechaza se responde con la primera página, también
+dentro del ámbito de abajo: la consulta va en un `SAVEPOINT` porque un error aborta la transacción.
 
 ---
 
@@ -681,6 +710,35 @@ var html = await runtime.RenderFragmentAsync(Request.ToGridRequestValues(), ct);
 | 🛂 **Identificar no es autorizar** | El parámetro dice *qué* tenant pide la URL. Que el usuario pueda verlo lo decide tu autorización, en el builder que devuelve `MapNetOpenGrid` y en tu página. |
 
 El ejemplo del repo lo tiene completo: `samples/NetOpenGrid.Example` → `/c/acme/calls` (grid `calls` en `Program.cs`, página `Pages/Calls.cshtml`).
+
+### 🔐 Row-level security con Npgsql (1.9.0)
+
+Si la base aísla a los tenants con políticas RLS que leen un parámetro de la transacción
+(`current_setting('app.tenant_id')`), el data source de Npgsql necesita ponerlo antes de cada consulta. Un
+**ámbito** (`NpgsqlGridScope`) lo hace: con él, cada llamada abre una transacción, corre el ámbito y después
+todos sus comandos (conteo, página, valores, grupos, totales, keyset, export), y confirma al terminar.
+
+```csharp
+(sp, opts) => new NpgsqlGridDataSource<Factura>(dataSource, map, opts,
+    static async (connection, transaction, query, ct) =>
+    {
+        // El tenant del usuario, de los servicios del request: nunca de la ruta ni de la query.
+        var tenant = query.Context.Services.GetRequiredService<IHttpContextAccessor>()
+            .HttpContext!.User.FindFirst("tenant_id")!.Value;
+        await using var cmd = new NpgsqlCommand("SELECT set_config('app.tenant_id', $1, true)", connection, transaction)
+        {
+            Parameters = { new() { Value = tenant } }
+        };
+        await cmd.ExecuteNonQueryAsync(ct);
+    })
+```
+
+| Regla | Detalle |
+|---|---|
+| ⏱️ **Cuánto dura** | `set_config(…, true)` es el `SET LOCAL` de un parámetro: termina con la transacción. La conexión vuelve al pool sin el tenant, y el siguiente request no lo hereda. |
+| 💥 **Si el ámbito falla** | La llamada falla sin leer nada y la conexión vuelve al pool limpia. |
+| 🚫 **Sin ámbito** | Todo sigue como en 1.8: una conexión sin transacción por llamada. |
+| 🧪 **Probarlo de verdad** | Un superusuario o un rol con `BYPASSRLS` se salta las políticas. Prueba con el rol de la aplicación y `FORCE ROW LEVEL SECURITY` en la tabla. |
 
 ---
 
@@ -1872,6 +1930,7 @@ NOG_TEST_POSTGRES="Host=localhost;Port=5432;Username=postgres;Password=…;Datab
 - [x] `EFCoreGridDataSource<T>`: push-down de filtros/sort a SQL reutilizando las mismas estrategias
 - [x] `NpgsqlGridDataSource<T>`: push-down a PostgreSQL con `GridSqlMap` / `GridSqlBuilder`
   - [x] `GridSqlMap.CountCap`: conteo con tope (`TotalCountIsCapped`, pager "más de N"); `GridSqlMap.SearchPredicateSql`: predicado de búsqueda propio con `@q` que reemplaza el OR de columnas `Searchable`. Las grids con scroll virtual nunca usan el tope (conteo exacto). (1.4.0)
+  - [x] Ámbito por llamada (`NpgsqlGridScope`, una transacción para row-level security) y paginación keyset con `GridSqlMap.KeyColumns`. (1.9.0)
 - [x] Filtros tipo Excel con conteo por valor
 - [x] Columnas fijadas (pin) y reordenables
 - [x] i18n de labels del cliente

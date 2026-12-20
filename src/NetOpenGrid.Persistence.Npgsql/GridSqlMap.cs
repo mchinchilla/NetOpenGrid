@@ -97,6 +97,13 @@ public sealed record GridSqlMap(
         : DefaultOrderBy;
 
     /// <inheritdoc cref="GridSqlMap"/>
+    /// <summary>
+    /// Keyset paging only: the SQL expression of a declared key (<c>WithKeysetPaging(k =&gt; k.Descending(x =&gt; x.Id))</c>)
+    /// by the key's property path ("Id", "Customer.Code"), for a key that is not one of the
+    /// <see cref="Columns"/>. A key that is a column, by its output alias, needs no entry here.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? KeyColumns { get; init; }
+
     public IReadOnlyDictionary<string, GridSqlColumn> Columns { get; init; } =
         ValidateOutputAliasesAppearInProjection(Columns, Projection);
 
