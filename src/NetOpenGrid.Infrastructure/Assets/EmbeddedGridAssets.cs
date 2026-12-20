@@ -17,6 +17,7 @@ public static class EmbeddedGridAssets
     private const string CssExtension = ".css";
     private const string JavaScriptContentType = "text/javascript; charset=utf-8";
     private const string CssContentType = "text/css; charset=utf-8";
+    private const string TextContentType = "text/plain; charset=utf-8";
 
     public static readonly EmbeddedAsset ClientRuntime = Load("netopengrid.js", JavaScriptContentType);
 
@@ -31,6 +32,20 @@ public static class EmbeddedGridAssets
     /// Adding a file to <c>themes/</c> makes it appear here with no code change.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, EmbeddedAsset> Themes = LoadThemes();
+
+    /// <summary>
+    /// The utility classes of each theme in <see cref="Themes"/> (same keys), one per line, unescaped: for a host
+    /// that imports a theme into its own Tailwind 4 build. Write it next to the copied theme and
+    /// <c>@source</c> it, so the host emits the grid's utilities in its own order; otherwise a utility both use
+    /// (<c>bg-neutral-50</c>) comes after the theme and hides the grid's <c>dark:</c> variant of it.
+    /// </summary>
+    /// <remarks>
+    /// Computed on first use, not with the other assets: a host that never reads it pays nothing, and a theme the
+    /// list cannot be read from never breaks <see cref="Themes"/> or the runtime.
+    /// </remarks>
+    public static IReadOnlyDictionary<string, EmbeddedAsset> ThemeUtilities => LazyThemeUtilities.Value;
+
+    private static readonly Lazy<IReadOnlyDictionary<string, EmbeddedAsset>> LazyThemeUtilities = new(LoadThemeUtilities);
 
     private static EmbeddedAsset Load(string relativePath, string contentType)
     {
@@ -60,6 +75,17 @@ public static class EmbeddedGridAssets
         return themes;
     }
 
+    private static IReadOnlyDictionary<string, EmbeddedAsset> LoadThemeUtilities()
+    {
+        var lists = new Dictionary<string, EmbeddedAsset>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (theme, css) in Themes)
+        {
+            lists[theme] = Asset(ThemeUtilityClasses.Extract(css.Bytes), TextContentType);
+        }
+
+        return lists;
+    }
+
     private static EmbeddedAsset LoadResource(Assembly assembly, string logicalName, string contentType)
     {
         using var stream = assembly.GetManifestResourceStream(logicalName)
@@ -67,9 +93,9 @@ public static class EmbeddedGridAssets
 
         using var buffer = new MemoryStream();
         stream.CopyTo(buffer);
-        var bytes = buffer.ToArray();
-        var version = Convert.ToHexString(SHA256.HashData(bytes))[..12].ToLowerInvariant();
-
-        return new EmbeddedAsset(bytes, version, contentType);
+        return Asset(buffer.ToArray(), contentType);
     }
+
+    private static EmbeddedAsset Asset(byte[] bytes, string contentType) =>
+        new(bytes, Convert.ToHexString(SHA256.HashData(bytes))[..12].ToLowerInvariant(), contentType);
 }

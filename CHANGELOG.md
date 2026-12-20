@@ -3,6 +3,21 @@
 Los paquetes `NetOpenGrid`, `NetOpenGrid.Infrastructure`, `NetOpenGrid.Application`, `NetOpenGrid.Domain`,
 `NetOpenGrid.Persistence.EFCore` y `NetOpenGrid.Persistence.Npgsql` comparten número de versión.
 
+## 1.9.1
+
+### Nuevo
+
+- **`EmbeddedGridAssets.ThemeUtilities`:** por cada tema de `Themes` (mismas claves), sus clases de utilidad, una
+  por línea y sin escapes (`text/plain`). Una app que importa el tema en su propio Tailwind 4 la copia junto al
+  tema y la usa como `@source`.
+
+### Corregido
+
+- **La receta del README para importar el tema en el Tailwind de la app dejaba el grid claro en modo oscuro**
+  cuando la app usa utilidades que el grid también usa (`bg-neutral-50`, `border-neutral-200`…): el build de la app
+  las emitía después del tema y tapaban las variantes `dark:` del grid. La receta ahora incluye la lista de
+  utilidades, y un test la compila con el CLI de Tailwind (si está en el PATH) y comprueba el orden.
+
 ## 1.9.0
 
 Row-level security y paginación keyset en `NetOpenGrid.Persistence.Npgsql`. Todo es aditivo y se activa por

@@ -1837,8 +1837,9 @@ The previous names remain as aliases: `badge-delivered` = success, `badge-pendin
 
 ### Inside the host app's Tailwind (and strict CSP)
 
-An app with its own Tailwind 4 and a single stylesheet can import the compiled theme (the bytes of
-`EmbeddedGridAssets.Themes["grid"]`, copied into its project) instead of serving it separately:
+An app with its own Tailwind 4 and a single stylesheet can import the compiled theme instead of serving it
+separately. Copy two files into its project: the theme (the bytes of `EmbeddedGridAssets.Themes["grid"]`) and its
+utility list (`EmbeddedGridAssets.ThemeUtilities["grid"]`, since 1.9.1), both from the same package version:
 
 ```css
 @layer theme, base, components, utilities;
@@ -1846,14 +1847,18 @@ An app with its own Tailwind 4 and a single stylesheet can import the compiled t
 @import "tailwindcss/preflight.css" layer(base);
 @import "./netopengrid-grid.css";                 /* between the app's base and utilities */
 @import "tailwindcss/utilities.css" layer(utilities);
+@source "./netopengrid-grid.txt";                 /* the grid's utilities, emitted in the app's order */
 @source not "./path/to/netopengrid.js";           /* its classes already ship in the theme */
 ```
 
 - With a single `@import "tailwindcss"` the app's utilities land **before** the grid's and, for
   instance, a grid `.hidden` beats an app `lg:flex`. Split like this, the app comes later in every
   layer and wins.
-- If Tailwind scans `netopengrid.js`, it generates its classes (`bg-neutral-50`…) among the app's,
-  after the theme, and they beat the grid's `dark:` variants: exclude it with `@source not`.
+- **The utility list is not optional** if the app uses Tailwind itself. A utility both use (`bg-neutral-50`,
+  `border-neutral-200`, `text-neutral-600`…) is emitted again by the app's build, after the theme, in the same
+  layer and with the same specificity, so it beats the grid's `dark:` variant of it: the grid's header and borders
+  stay light in dark mode. Sourcing the list makes the app's build emit every grid utility, sorted with its own
+  (base, then variants). Copy it again with the theme on every upgrade.
 - The theme's component classes (`.btn-ghost`, `.badge`, `.chip`…) only apply inside a grid
   (`[data-netgrid]` on its root): the app's classes with the same names are untouched.
 - Dark mode is `.dark` on `<html>`: if the app uses another mechanism, mirror it and turn the grid's
