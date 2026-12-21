@@ -465,6 +465,7 @@
 
     const own = state.own();
     if (!own.alive) return;
+    state.exportError = '';                  // the view changes: an export refusal said for the last one is old
 
     // The rows are asked for: whatever did it (the grid was seen, or its toolbar was used first), it stops watching.
     // It still waits until they are here: a first load that fails leaves it as it was, and netgrid:activate (or its
@@ -568,6 +569,7 @@
       hiddenColumns: [],
       columnsMenu: false,
       exportMenu: false,
+      exportError: '',
       viewsMenu: false,
       groupDropActive: false,
       pinnedRightFields: [],
@@ -1656,12 +1658,34 @@
         return this.exportAs(format);
       },
 
-      exportAs(format) {
+      // A grid with an export guard (data-export-check) asks the server first (check=1): a refused export (the grid's guard, the row limit) is said here, in the
+      // grid, instead of replacing the page with the server's text. Served, the browser goes to the file, which
+      // streams as before; nothing of it is held in memory.
+      async exportAs(format) {
         const params = toParams(this, null);
         params.delete('page');
         params.delete('cursor');               // an export is the whole filtered set, never a page of it
         if (format && format !== 'csv') params.set('format', format);
-        window.location.href = `${PREFIX(this.id)}/${this.id}/export?${params.toString()}`;
+        const url = `${PREFIX(this.id)}/${this.id}/export?${params.toString()}`;
+        if (this.root().dataset.exportCheck !== '1') {   // no guard: as before 1.12
+          window.location.href = url;
+          return;
+        }
+        this.exportError = '';
+        let answer = null;
+        try {
+          answer = await fetch(`${url}${url.endsWith('?') ? '' : '&'}check=1`, { headers: { Accept: 'text/plain' } });
+        } catch (error) {
+          // No answer: the export itself says what happened, as it did before there was a check.
+        }
+        if (answer && answer.status === 422) {
+          const reason = await answer.text();
+          if (reason) {
+            this.exportError = reason;
+            return;
+          }
+        }
+        window.location.href = url;
       },
 
       exportCsv() {

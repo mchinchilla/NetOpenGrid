@@ -58,6 +58,12 @@ public sealed class GridOptions<T>
     /// <summary>Row cap for the built-in CSV export; larger result sets are rejected up front.</summary>
     public int MaxExportRows { get; init; } = 100_000;
 
+    /// <summary>
+    /// Refuses an export the grid should not serve (1.12): gets the parsed query, invalid filters already left out,
+    /// and answers the message to show, or null to serve it. Runs before the source is read. Null: no guard.
+    /// </summary>
+    public Func<GridQuery, string?>? ExportGuard { get; init; }
+
     /// <summary>Where aggregate rows are rendered; only columns with <c>Aggregate(...)</c> show values.</summary>
     public GridAggregateRows AggregateRows { get; init; } = GridAggregateRows.Footer | GridAggregateRows.GroupHeader;
 

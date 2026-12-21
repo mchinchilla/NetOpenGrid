@@ -39,7 +39,8 @@ public static class GridXlsxWriter
         IReadOnlyList<GridColumn<T>> columns,
         IAsyncEnumerable<IReadOnlyList<T>> pages,
         CancellationToken cancellationToken = default,
-        Func<string, string>? headerLocalizer = null)
+        Func<string, string>? headerLocalizer = null,
+        TimeZoneInfo? timeZone = null)
     {
         ArgumentNullException.ThrowIfNull(output);
         var localize = headerLocalizer ?? (static h => h);
@@ -82,7 +83,7 @@ public static class GridXlsxWriter
                     foreach (var item in page)
                     {
                         rowCount++;
-                        AppendRow(sb, columns, letters, columnStyles, item, rowCount + 1);
+                        AppendRow(sb, columns, letters, columnStyles, item, rowCount + 1, timeZone);
                     }
 
                     await writer.WriteAsync(sb, cancellationToken);
@@ -155,19 +156,19 @@ public static class GridXlsxWriter
         sb.Append("</row>");
     }
 
-    private static void AppendRow<T>(StringBuilder sb, IReadOnlyList<GridColumn<T>> columns, string[] letters, int[] styles, T item, int rowNumber)
+    private static void AppendRow<T>(StringBuilder sb, IReadOnlyList<GridColumn<T>> columns, string[] letters, int[] styles, T item, int rowNumber, TimeZoneInfo? timeZone)
     {
         sb.Append("<row r=\"").Append(rowNumber).Append("\">");
         for (var i = 0; i < columns.Count; i++)
         {
             var reference = letters[i] + rowNumber.ToString(CultureInfo.InvariantCulture);
-            AppendCell(sb, reference, columns[i], item, styles[i]);
+            AppendCell(sb, reference, columns[i], item, styles[i], timeZone);
         }
 
         sb.Append("</row>");
     }
 
-    private static void AppendCell<T>(StringBuilder sb, string reference, GridColumn<T> column, T item, int style)
+    private static void AppendCell<T>(StringBuilder sb, string reference, GridColumn<T> column, T item, int style, TimeZoneInfo? timeZone)
     {
         if (column.ExportFormat is not null)
         {
@@ -183,6 +184,18 @@ public static class GridXlsxWriter
         }
 
         var raw = column.RawValue is { } rawValue ? rawValue(item) : null;
+
+        // A sheet's date has no zone. With the grid's time zone (WithTimeZone), an instant is written as the time
+        // of day there: the one the grid shows. A date-time with no kind or a local one is left as it is.
+        if (timeZone is not null)
+        {
+            raw = raw switch
+            {
+                DateTime { Kind: DateTimeKind.Utc } utc => TimeZoneInfo.ConvertTimeFromUtc(utc, timeZone),
+                DateTimeOffset offset => TimeZoneInfo.ConvertTime(offset, timeZone),
+                _ => raw,
+            };
+        }
 
         switch (raw)
         {

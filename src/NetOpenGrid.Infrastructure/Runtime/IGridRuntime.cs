@@ -87,6 +87,15 @@ public sealed class GridExport(
     public int MaxRows { get; } = maxRows;
     public bool ExceedsLimit => TotalCount > MaxRows;
 
+    /// <summary>Why the grid's export guard refuses this export (1.12), or null. A refused export reads nothing.</summary>
+    public string? Refusal { get; init; }
+
+    /// <summary>The export is not served: the guard refused it, or it is above the row limit.</summary>
+    public bool IsRefused => Refusal is not null || ExceedsLimit;
+
+    /// <summary>What to tell the user when <see cref="IsRefused"/>: the guard's message, or the limit's.</summary>
+    public string RefusalMessage => Refusal ?? LimitMessage;
+
     /// <summary>
     /// The count stopped at the limit: <see cref="TotalCount"/> is <see cref="MaxRows"/> + 1 and
     /// means "more than <see cref="MaxRows"/>". A source that streams its export counts this way,

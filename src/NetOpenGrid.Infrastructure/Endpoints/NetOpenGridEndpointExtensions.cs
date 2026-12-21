@@ -115,9 +115,15 @@ public static class NetOpenGridEndpointExtensions
             var export = await runtime.CreateExportAsync(http.Request.ToGridRequestValues(), format, cancellationToken);
             http.Response.Headers.CacheControl = "no-store";
 
-            if (export.ExceedsLimit)
+            if (export.IsRefused)
             {
-                return Results.Text(export.LimitMessage, "text/plain; charset=utf-8", statusCode: StatusCodes.Status422UnprocessableEntity);
+                return Results.Text(export.RefusalMessage, "text/plain; charset=utf-8", statusCode: StatusCodes.Status422UnprocessableEntity);
+            }
+
+            // The preflight (1.12): the client asks first, so a refusal is said in the grid and not as a page.
+            if (http.Request.Query["check"] == "1")
+            {
+                return Results.NoContent();
             }
 
             return Results.Stream(

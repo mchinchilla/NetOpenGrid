@@ -1,3 +1,4 @@
+using NetOpenGrid.Domain.GridQuerying;
 using System.Text.Json;
 using NetOpenGrid.Application.Options;
 using NetOpenGrid.Domain;
@@ -27,6 +28,7 @@ public sealed class JsonGridOptionsBuilder
     private int _filterValuesLimit = 200;
     private int _maxGroupRows = 500;
     private int _maxExportRows = 100_000;
+    private Func<GridQuery, string?>? _exportGuard;
     private GridExportFormats _exportFormats = GridExportFormats.All;
     private readonly List<(string Name, string Query)> _views = [];
     private bool _enableSavedViews = true;
@@ -128,6 +130,9 @@ public sealed class JsonGridOptionsBuilder
 
     public JsonGridOptionsBuilder WithExportFormats(GridExportFormats formats) { _exportFormats = formats; return this; }
     public JsonGridOptionsBuilder WithMaxExportRows(int maxRows) { _maxExportRows = Math.Max(maxRows, 1); return this; }
+
+    /// <summary>Refuses an export the grid should not serve; see <c>GridOptionsBuilder.WithExportGuard</c>.</summary>
+    public JsonGridOptionsBuilder WithExportGuard(Func<GridQuery, string?> guard) { _exportGuard = guard ?? throw new ArgumentNullException(nameof(guard)); return this; }
     public JsonGridOptionsBuilder WithEmptyMessage(string message) { _emptyMessage = message; return this; }
     public JsonGridOptionsBuilder WithNavLinks(params GridNavLink[] links) { _navLinks = [.. links]; return this; }
 
@@ -344,6 +349,7 @@ public sealed class JsonGridOptionsBuilder
             FilterValuesLimit = _filterValuesLimit,
             MaxGroupRows = _maxGroupRows,
             MaxExportRows = _maxExportRows,
+            ExportGuard = _exportGuard,
             ExportFormats = _exportFormats,
             Views = BuildViews(),
             EnableSavedViews = _enableSavedViews,

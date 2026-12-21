@@ -802,6 +802,22 @@ public sealed class GridRuntime<TItem> : IGridRuntime
 
         var normalization = Parse(values);
         normalization = normalization with { Query = normalization.Query with { Cursor = null } };
+
+        // The guard first: a refused export neither counts nor reads.
+        if (_options.ExportGuard?.Invoke(normalization.Query) is { } refusal)
+        {
+            var extension = format == GridExportFormats.Xlsx ? "xlsx" : "csv";
+            return new GridExport(
+                $"{_options.Id}.{extension}",
+                format == GridExportFormats.Xlsx ? Export.GridXlsxWriter.ContentType : "text/csv; charset=utf-8",
+                0,
+                _options.MaxExportRows,
+                static (_, _) => throw new InvalidOperationException("A refused export has nothing to write."))
+            {
+                Refusal = refusal
+            };
+        }
+
         var hidden = ResolveHiddenFields(values);
         IReadOnlyList<GridColumn<TItem>> columns = (ResolveColumnOrder(values)
             ?? _options.DisplayColumns)
@@ -823,7 +839,7 @@ public sealed class GridRuntime<TItem> : IGridRuntime
                     Export.GridXlsxWriter.ContentType,
                     totalCount,
                     maxRows,
-                    (output, token) => Export.GridXlsxWriter.WriteAsync(output, _locale.Text(_options.Title), columns, pages(token), token, _locale.Text))
+                    (output, token) => Export.GridXlsxWriter.WriteAsync(output, _locale.Text(_options.Title), columns, pages(token), token, _locale.Text, _options.TimeZone))
                 {
                     TotalCountIsCapped = capped
                 };
@@ -933,9 +949,9 @@ public sealed class GridRuntime<TItem> : IGridRuntime
     public async ValueTask<(string FileName, string Csv)> RenderExportAsync(GridRequestValues values, CancellationToken cancellationToken = default)
     {
         var export = await CreateExportAsync(values, GridExportFormats.Csv, cancellationToken);
-        if (export.ExceedsLimit)
+        if (export.IsRefused)
         {
-            throw new GridException(export.LimitMessage);
+            throw new GridException(export.RefusalMessage);
         }
 
         using var stream = new MemoryStream();

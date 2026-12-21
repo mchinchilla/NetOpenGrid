@@ -1401,6 +1401,21 @@ filtro, búsqueda, orden, orden de columnas (`cols`) y columnas ocultas (`hide`)
   orden del grid; las demás fuentes iteran páginas de `MaxPageSize`. Una fuente propia lo hace igual implementando
   `IGridStreamingSource<T>`. El export ignora `cursor`, `page` y `pageSize`: siempre es todo el resultado filtrado.
 - **Límite:** `.WithMaxExportRows(n)` (default `100_000`; en xlsx además el tope de Excel, 1.048.575 filas). Si el resultado lo supera, responde `422` antes de empezar a escribir. Con streaming el conteo previo también está acotado (`LIMIT n+1`): no cuenta la tabla entera para decir que es demasiado.
+- **Condición para exportar (1.12):** `.WithExportGuard(query => motivo)` rechaza un export que el grid no debe
+  servir. Recibe la consulta ya interpretada (sin los filtros inválidos) y devuelve el mensaje, o `null` para servirlo.
+  Corre antes de leer la fuente; el endpoint responde `422` con ese mensaje. Ejemplo: exigir un periodo acotado sobre
+  una tabla particionada.
+
+  ```csharp
+  .WithExportGuard(q => q.Filters.Any(f => f.Field == "fecha" && f.Operator == FilterOperator.Between)
+      ? null
+      : "Filtre por un periodo para exportar.")
+  ```
+
+  En un grid con guarda, el botón pregunta primero (`…/export?…&check=1`, que responde `204` o el `422`). Si el export
+  se rechaza (por la guarda o por el límite), el motivo aparece en el grid y el usuario no sale de la página. Si se
+  sirve, el navegador va al archivo como antes, en streaming. Un grid sin guarda no cambia en nada: ni el HTML ni el
+  botón.
 - **Formato distinto al de pantalla:** `.ExportFormat(valor => texto)` por columna. El archivo (CSV y xlsx) lleva ese
   texto y nada más del valor, por ejemplo un número enmascarado: `c.ExportFormat(n => n[..^4] + "****")`. En xlsx la
   celda va como texto, no como el número o la fecha tipados.
@@ -1413,6 +1428,9 @@ filtro, búsqueda, orden, orden de columnas (`cols`) y columnas ocultas (`hide`)
 **Excel (.xlsx)** — sin dependencias: el paquete SpreadsheetML se escribe directo, en streaming.
 - **Celdas tipadas:** números como números, fechas como fechas de Excel (`yyyy-mm-dd`, con hora si la tiene), booleanos como
   TRUE/FALSE; enums y texto como texto. El texto va como *inline string*, que Excel nunca evalúa como fórmula.
+- **Zona horaria (1.12):** una fecha de Excel no tiene zona. Con `.WithTimeZone(zona)`, un instante (`DateTime` UTC o
+  `DateTimeOffset`) se escribe con la hora de esa zona, la que muestra el grid. Una fecha sin `Kind` o local queda
+  igual. En CSV manda el `Format` de la columna.
 - `.ExcelFormat("...")` por columna para el formato de número (moneda, porcentaje…); sin él, formato General.
 - Encabezado en negrita y fijo, autofiltro, anchos estimados con la primera página y nombre de hoja = título del grid.
 - Validado con el validador de Open XML SDK (0 errores) y leído con openpyxl.

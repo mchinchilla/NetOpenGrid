@@ -745,6 +745,12 @@ public sealed class GridHtmlRenderer<TItem>
         }
 
         // Master and detail: the element of the host page the detail of the active row goes to.
+        // Only a grid with an export guard asks before exporting (1.12): the others export as they always did.
+        if (_options.ExportGuard is not null && (_options.ExportFormats & GridExportFormats.All) != GridExportFormats.None)
+        {
+            w.Write(" data-export-check=\"1\"");
+        }
+
         if (_options.HasRowDetail && _options.RowDetailTarget is { Length: > 0 } detailTarget)
         {
             w.Write(" data-detail-target=\"");
@@ -755,6 +761,7 @@ public sealed class GridHtmlRenderer<TItem>
         w.Write('>');
 
         AppendToolbar(w);
+        AppendExportNotice(w);
         AppendFilterChips(w);
         AppendTableCard(w, initialResult, columns, totals, hiddenFields, deferred);
         AppendPager(w);
@@ -899,6 +906,22 @@ public sealed class GridHtmlRenderer<TItem>
         }
 
         w.Write("</div></div>");
+    }
+
+    /// <summary>
+    /// Why an export was not served (1.12): the grid's guard or the row limit, as the server says it. Text only
+    /// (x-text), never HTML. It goes away with the next export or when the view changes. Only on a grid with an
+    /// export guard, so a grid without one renders as before.
+    /// </summary>
+    private void AppendExportNotice(TextWriter w)
+    {
+        if (_options.ExportGuard is null || (_options.ExportFormats & GridExportFormats.All) == GridExportFormats.None)
+        {
+            return;
+        }
+
+        w.Write("<div x-show=\"exportError\" x-cloak role=\"alert\" class=\"mb-3 flex items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100\">");
+        w.Write("<span class=\"flex-1\" x-text=\"exportError\"></span></div>");
     }
 
     /// <summary>

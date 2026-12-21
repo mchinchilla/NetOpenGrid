@@ -29,6 +29,7 @@ public sealed class GridOptionsBuilder<T>
     private int _filterValuesLimit = 200;
     private int _maxGroupRows = 500;
     private int _maxExportRows = 100_000;
+    private Func<GridQuery, string?>? _exportGuard;
     private GridExportFormats _exportFormats = GridExportFormats.All;
     private readonly List<(string Name, string Query)> _views = [];
     private bool _enableSavedViews = true;
@@ -327,6 +328,17 @@ public sealed class GridOptionsBuilder<T>
         return this;
     }
 
+    /// <summary>
+    /// Refuses an export the grid should not serve, such as one without a bounded period: <paramref name="guard"/>
+    /// gets the parsed query (invalid filters left out) and answers the message to show, or null to serve it. It runs
+    /// before the source is read; the endpoint answers 422 with the message, and the client shows it in the grid.
+    /// </summary>
+    public GridOptionsBuilder<T> WithExportGuard(Func<GridQuery, string?> guard)
+    {
+        _exportGuard = guard ?? throw new ArgumentNullException(nameof(guard));
+        return this;
+    }
+
     /// <summary>Row cap for the built-in CSV export; larger result sets are rejected up front.</summary>
     public GridOptionsBuilder<T> WithMaxExportRows(int maxRows)
     {
@@ -558,6 +570,7 @@ public sealed class GridOptionsBuilder<T>
             FilterValuesLimit = _filterValuesLimit,
             MaxGroupRows = _maxGroupRows,
             MaxExportRows = _maxExportRows,
+            ExportGuard = _exportGuard,
             ExportFormats = _exportFormats,
             Views = BuildViews(),
             EnableSavedViews = _enableSavedViews,

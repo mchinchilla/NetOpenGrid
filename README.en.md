@@ -1404,6 +1404,23 @@ filter, search, sort, column order (`cols`) and hidden columns (`hide`). `format
   grid's order; other sources iterate `MaxPageSize` pages. A source of your own does the same by implementing
   `IGridStreamingSource<T>`. The export ignores `cursor`, `page` and `pageSize`: it is always the whole filtered result.
 - **Cap:** `.WithMaxExportRows(n)` (default `100_000`; xlsx is also capped at Excel's 1,048,575 rows). Larger results get a `422` before anything is written.
+- **Export condition (1.12):** `.WithExportGuard(query => reason)` refuses an export the grid should not serve. It
+  gets the parsed query (invalid filters left out) and returns the message, or `null` to serve it. It runs before the
+  source is read, and the endpoint answers `422` with that message. Example: require a bounded period on a
+  partitioned table.
+
+  ```csharp
+  .WithExportGuard(q => q.Filters.Any(f => f.Field == "date" && f.Operator == FilterOperator.Between)
+      ? null
+      : "Filter by a period to export.")
+  ```
+
+  On a guarded grid the button asks first (`…/export?…&check=1`, answering `204` or the `422`). If the export is
+  refused (by the guard or the cap), the reason shows in the grid and the user stays on the page. If it is served,
+  the browser goes to the file as before, streamed. A grid without a guard is unchanged: same HTML, same button.
+- **Time zone in xlsx (1.12):** an Excel date has no zone. With `.WithTimeZone(zone)`, an instant (`DateTime` UTC or
+  `DateTimeOffset`) is written as the time of day in that zone, the one the grid shows. A date-time with no `Kind` or
+  a local one is left as it is. CSV uses the column's `Format`.
   With streaming the count that precedes it is bounded too (`LIMIT n+1`): it does not count the whole table to say it is too much.
 - **A format other than the screen's:** `.ExportFormat(value => text)` per column. The file (CSV and xlsx) gets that
   text and nothing else of the value, for instance a masked number: `c.ExportFormat(n => n[..^4] + "****")`. In xlsx the
@@ -1616,6 +1633,7 @@ you scroll down, and only the blocks near the viewport stay in the DOM.
 | `.WithMinHeight(css)` | `"64rem"` | ≈25 rows; prevents collapse while filtering. `""` disables it |
 | `.WithEmptyMessage(msg)` | `"No records found."` | Centered empty state |
 | `.WithMaxExportRows(n)` | `100000` | Export cap (CSV and xlsx); above it the endpoint returns `422` |
+| `.WithExportGuard(q => reason)` | — | Refuses an export (`422` with the reason); the grid shows it without leaving the page (1.12) |
 | `.WithKeysetPaging(k => ...)` | off | [Keyset paging](#-keyset-paging-large-tables): `.Ascending(expr)` · `.Descending(expr)` (end in a unique key) · `.WithCountCap(n)` · `.NullsSortAs(GridKeysetNulls)` |
 | `.WithContextParameters(names)` | `[]` | [Context parameters](#-context-parameters-and-mounting-under-a-route) the grid takes from the route; they reach the source in `GridQuery.Context` |
 | `.WithFilterValuesLimit(n)` | `200` | Values a filter list shows (with EF Core the rest are found by searching on the server) |

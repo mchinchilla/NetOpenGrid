@@ -3,6 +3,25 @@
 Los paquetes `NetOpenGrid`, `NetOpenGrid.Infrastructure`, `NetOpenGrid.Application`, `NetOpenGrid.Domain`,
 `NetOpenGrid.Persistence.EFCore` y `NetOpenGrid.Persistence.Npgsql` comparten número de versión.
 
+## 1.12.0
+
+### Nuevo
+
+- **`WithExportGuard(Func<GridQuery, string?>)`:** rechaza un export que el grid no debe servir (por ejemplo, sin un
+  periodo acotado). Recibe la consulta ya interpretada (sin filtros inválidos) y corre antes de leer la fuente. El
+  endpoint responde `422` con el motivo y `RenderExportAsync` lanza `GridException`. `GridExport.Refusal`,
+  `IsRefused` y `RefusalMessage`.
+- **Preflight del export:** `…/export?…&check=1` responde `204` o el `422` que daría el export (guarda o límite).
+  En un grid con guarda, el botón pregunta primero: el motivo aparece en el grid y el usuario no sale de la página.
+  Si se sirve, el navegador va al archivo como siempre, en streaming. **Un grid sin guarda no cambia**: el mismo HTML
+  y el mismo botón.
+- `JsonGridOptionsBuilder.WithExportGuard`.
+
+### Corregido
+
+- **xlsx con `WithTimeZone`:** las fechas con hora se escribían en UTC. Ahora un instante (`DateTime` UTC o
+  `DateTimeOffset`) se escribe con la hora de la zona del grid. Sin `WithTimeZone`, nada cambia.
+
 ## 1.11.0
 
 ### Nuevo
