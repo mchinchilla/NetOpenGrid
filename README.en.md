@@ -839,6 +839,10 @@ Text, enum and boolean columns show a **checklist of distinct values with counts
   are kept while searching.
 - **`WithFilterValuesScanLimit(rows)`:** for tables where grouping everything filtered is still too expensive. The
   list only looks at the first `rows` filtered rows and shows the values found there, **without counts**.
+  Since 1.11.0 `NpgsqlGridDataSource` honors it too (it used to ignore it and group everything filtered).
+- **`FilterValues("1", "4", "7")`** on a column whose values are known (a status, a type): the list is those values,
+  in that order and with their labels (`FilterValueLabels`), **without reading the data**: complete however many
+  rows there are, and at no cost. Without counts. The column becomes a checklist.
 - **`FilterEditor(GridFilterEditor.Operators)`** on a text column replaces the checklist with operator + value
   (`contains` / `starts-with` / `ends-with`): what a column with nearly as many values as rows needs (a phone
   number, a name). `GridFilterEditor.ValueList` forces the checklist; `Auto` is the usual behaviour.

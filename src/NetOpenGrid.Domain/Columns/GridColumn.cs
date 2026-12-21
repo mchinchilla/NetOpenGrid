@@ -88,6 +88,12 @@ public sealed class GridColumn<T>
     /// </summary>
     public GridFilterValueLabelResolver? FilterValueLabels { get; init; }
 
+    /// <summary>
+    /// The values this column can take, declared up front (<c>FilterValues</c>): its checklist offers exactly these, in
+    /// this order, without reading the data. Null: the list comes from the data, as always.
+    /// </summary>
+    public IReadOnlyList<string>? FilterValueList { get; init; }
+
     public ColumnDataType DataType { get; init; } = ColumnDataType.Unknown;
     public ColumnAlign Align { get; init; } = ColumnAlign.Start;
     public string? WidthCss { get; init; }

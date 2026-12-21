@@ -94,4 +94,20 @@ public sealed class NpgsqlRuntimeTests(CallDatabase db)
         var utc = await inUtc.CreateExportAsync(Request(range), GridExportFormats.Csv);
         Assert.Single(await CsvLinesAsync(utc));   // header only
     }
+
+    [PostgresFact]
+    public async Task A_Scan_Limit_Bounds_The_Value_List_And_Drops_The_Counts()
+    {
+        var full = Runtime(CallGrid.Options());
+        var bounded = Runtime(CallGrid.Options(extra: static b => b.WithFilterValuesScanLimit(1)));
+
+        using var all = System.Text.Json.JsonDocument.Parse(await full.RenderValuesAsync("direction", Request()));
+        Assert.Equal(3, all.RootElement.GetProperty("values").GetArrayLength());
+        Assert.True(all.RootElement.GetProperty("hasCounts").GetBoolean());
+
+        // One row looked at: one value, and no count that would pretend to be the whole set's.
+        using var one = System.Text.Json.JsonDocument.Parse(await bounded.RenderValuesAsync("direction", Request()));
+        Assert.Equal(1, one.RootElement.GetProperty("values").GetArrayLength());
+        Assert.False(one.RootElement.GetProperty("hasCounts").GetBoolean());
+    }
 }

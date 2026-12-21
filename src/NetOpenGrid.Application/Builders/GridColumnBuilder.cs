@@ -42,6 +42,7 @@ public sealed class GridColumnBuilder<TSource, TKey>
     private GridFilterEditor _filterEditor = GridFilterEditor.Auto;
     private bool _rangeFilter;
     private GridFilterValueLabelResolver? _filterValueLabels;
+    private string[]? _filterValues;
 
     internal GridColumnBuilder(string field, Func<TSource, TKey> selector) : this(field, selector, null)
     {
@@ -189,6 +190,20 @@ public sealed class GridColumnBuilder<TSource, TKey>
         return this;
     }
 
+    /// <summary>
+    /// Declares the values this column can take (a status, a type), as the raw text a filter sends. Its filter becomes a
+    /// checklist of exactly these, in this order, with their labels (<see cref="FilterValueLabels"/>), and <c>/values</c>
+    /// answers them without reading the data: the list is complete however many rows there are, and costs nothing.
+    /// Without counts.
+    /// </summary>
+    public GridColumnBuilder<TSource, TKey> FilterValues(params string[] values)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        _filterValues = values;
+        _filterEditor = GridFilterEditor.ValueList;
+        return this;
+    }
+
     public GridColumnBuilder<TSource, TKey> Visible(bool visible = true)
     {
         _visible = visible;
@@ -333,6 +348,11 @@ public sealed class GridColumnBuilder<TSource, TKey>
             sortStrategy = new KeySortStrategy<TSource, TKey>(_selector, ResolveComparer());
         }
 
+        if (_filterValues is { Length: 0 })
+        {
+            throw new GridConfigurationException($"Column '{_field}' declares an empty list of filter values: FilterValues needs at least one.");
+        }
+
         IFilterStrategyFactory<TSource>? filterFactory = null;
         var allowedOps = FilterOpSet.None;
         if (filterable)
@@ -383,6 +403,7 @@ public sealed class GridColumnBuilder<TSource, TKey>
             IsSearchable = searchStrategy is not null,
             IsVisible = _visible,
             FilterValueLabels = filterFactory is null ? null : _filterValueLabels,
+            FilterValueList = filterFactory is null ? null : _filterValues?.Distinct(StringComparer.Ordinal).ToArray(),
             IsPinned = _pinned,
             IsPinnedRight = _pinnedRight,
             DataType = dataType,

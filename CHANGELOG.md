@@ -3,6 +3,19 @@
 Los paquetes `NetOpenGrid`, `NetOpenGrid.Infrastructure`, `NetOpenGrid.Application`, `NetOpenGrid.Domain`,
 `NetOpenGrid.Persistence.EFCore` y `NetOpenGrid.Persistence.Npgsql` comparten número de versión.
 
+## 1.11.0
+
+### Nuevo
+
+- **`FilterValues(params string[])`** en una columna: su checklist ofrece exactamente esos valores, en ese orden y
+  con sus etiquetas, y `/values` los responde **sin consultar la fuente**. Para estados, tipos y catálogos cortos
+  sobre tablas grandes, donde agrupar lo filtrado cuesta y una muestra podría dejar fuera un valor.
+
+### Corregido
+
+- **`NpgsqlGridDataSource` ignoraba `WithFilterValuesScanLimit`:** la lista de valores agrupaba (y contaba) todas
+  las filas filtradas. Ahora mira solo las primeras `filas` y la lista sale sin conteos, como en EF Core.
+
 ## 1.10.0
 
 ### Nuevo

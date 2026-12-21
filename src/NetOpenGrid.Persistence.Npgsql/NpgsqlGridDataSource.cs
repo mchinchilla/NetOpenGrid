@@ -187,7 +187,11 @@ public sealed partial class NpgsqlGridDataSource<TRow>
         // values.Count (post-LIMIT) here would make items.length == totalDistinct always true,
         // permanently disabling that banner — see the class doc's "Type coercion" neighbor note,
         // same "don't let a post-processing step silently launder a number" theme.
-        var totalDistinct = await CountDistinctAsync(conn, alias, where, parameters, cancellationToken);
+        // WithFilterValuesScanLimit: only the first rows the database reads are looked at, so their counts would not be
+        // the set's: the list goes without them.
+        var scan = _options.FilterValuesScanLimit;
+        var bounded = scan is null ? "" : " LIMIT @__scan";
+        var totalDistinct = await CountDistinctAsync(conn, alias, where + bounded, WithScan(parameters, scan), cancellationToken);
 
         // Wraps the projection as a derived table (`src`) with `where` INSIDE the parens, so the
         // builder's WHERE — written against the projection's own table aliases (p, pt, ...) —
@@ -199,12 +203,12 @@ public sealed partial class NpgsqlGridDataSource<TRow>
         // popover (the same reasoning that makes GridSqlMap.DefaultOrderBy mandatory).
         var sql = $@"
             SELECT src.""{alias}""::text AS ""Value"", COUNT(*)::int AS ""Count""
-            FROM ({_map.Projection} {where}) AS src
+            FROM ({_map.Projection} {where}{bounded}) AS src
             GROUP BY src.""{alias}""
             ORDER BY ""Count"" DESC, ""Value""
             LIMIT @__limit";
 
-        await using var cmd = CreateCommand(conn, sql, parameters);
+        await using var cmd = CreateCommand(conn, sql, WithScan(parameters, scan));
         cmd.Parameters.Add(new NpgsqlParameter("__limit", _options.FilterValuesLimit));
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
@@ -213,8 +217,14 @@ public sealed partial class NpgsqlGridDataSource<TRow>
         var values = rows.Select(r => new GridValueCount(r.Value ?? string.Empty, r.Count)).ToList();
         await reader.DisposeAsync();
         await session.CompleteAsync(cancellationToken);
-        return new GridValueCounts(values, totalDistinct);
+        return new GridValueCounts(scan is null ? values : values.Select(static v => v with { Count = 0 }).ToList(), totalDistinct)
+        {
+            HasCounts = scan is null,
+        };
     }
+
+    private static IReadOnlyList<NpgsqlParameter> WithScan(IReadOnlyList<NpgsqlParameter> parameters, int? scan) =>
+        scan is null ? parameters : [.. parameters, new NpgsqlParameter("__scan", scan.Value)];
 
     public async ValueTask<GroupedPageResult<TRow>> LoadGroupedAsync(
         GridQuery query, CancellationToken cancellationToken = default)

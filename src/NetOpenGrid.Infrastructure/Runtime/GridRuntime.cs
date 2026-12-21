@@ -586,6 +586,11 @@ public sealed class GridRuntime<TItem> : IGridRuntime
             return "{\"error\":\"unknown-field\"}";
         }
 
+        if (column.FilterValueList is { } declared)
+        {
+            return await DeclaredValuesAsync(field, column, declared, values, cancellationToken);
+        }
+
         if (_dataSource is not IGridValueCountSource<TItem> countingSource)
         {
             return "{\"values\":[],\"totalDistinct\":0,\"limit\":" +
@@ -678,7 +683,8 @@ public sealed class GridRuntime<TItem> : IGridRuntime
         GridColumn<TItem> column,
         IReadOnlyList<GridValueCount> source,
         IServiceProvider services,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool sortByText = true)
     {
         Dictionary<string, string>? resolved = null;
 
@@ -721,7 +727,7 @@ public sealed class GridRuntime<TItem> : IGridRuntime
             list.Add(new ValueListEntry(entry.Value, entry.Count) { Label = label });
         }
 
-        if (labelled)
+        if (labelled && sortByText)
         {
             list.Sort(static (a, b) =>
             {
@@ -731,6 +737,34 @@ public sealed class GridRuntime<TItem> : IGridRuntime
         }
 
         return list;
+    }
+
+    /// <summary>
+    /// The list of a column that declares its values (<c>FilterValues</c>): those values, in their order, with their
+    /// labels, narrowed by the search (on what is read or on the value). The data source is not asked.
+    /// </summary>
+    private async ValueTask<string> DeclaredValuesAsync(
+        string field, GridColumn<TItem> column, IReadOnlyList<string> declared, GridRequestValues values, CancellationToken cancellationToken)
+    {
+        var entries = declared.Select(static v => new GridValueCount(v, 0)).ToList();
+        var list = await LabelListAsync(column, entries, values.Services ?? NoServices.Instance, cancellationToken, sortByText: false);
+
+        if (NormalizeValueSearch(values.Get("search")) is { } search)
+        {
+            list = list.Where(e => e.Text.Contains(search, StringComparison.OrdinalIgnoreCase) || e.Value.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            field,
+            totalDistinct = list.Count,
+            limit = _options.FilterValuesLimit,
+            hasMore = false,
+            hasCounts = false,
+            serverSearch = false,
+            search = string.Empty,
+            values = list
+        }, JsonOptions);
     }
 
     private static string? NormalizeValueSearch(string? raw)

@@ -836,6 +836,10 @@ Las columnas de texto, enum y bool muestran un **checklist con valores distintos
   se busca **en la base** (`search=`), no entre los valores ya cargados, y los valores ya marcados no se pierden al buscar.
 - **`WithFilterValuesScanLimit(filas)`:** para tablas donde agrupar todo lo filtrado sigue siendo caro. La lista mira
   solo las primeras `filas` filas filtradas y muestra los valores que encuentra, **sin conteos**.
+  Desde 1.11.0 también en `NpgsqlGridDataSource` (antes lo ignoraba y agrupaba todo lo filtrado).
+- **`FilterValues("1", "4", "7")`** en una columna cuyos valores se conocen (un estado, un tipo): la lista son esos
+  valores, en ese orden y con sus etiquetas (`FilterValueLabels`), **sin leer los datos**: completa aunque haya
+  millones de filas, y sin costo. Sin conteos. La columna pasa a checklist.
 - **`FilterEditor(GridFilterEditor.Operators)`** en una columna de texto cambia el checklist por operador + valor
   (`contains` / `starts-with` / `ends-with`): lo que necesita una columna con casi tantos valores como filas (un
   número de teléfono, un nombre). `GridFilterEditor.ValueList` fuerza el checklist; `Auto` es lo de siempre.
