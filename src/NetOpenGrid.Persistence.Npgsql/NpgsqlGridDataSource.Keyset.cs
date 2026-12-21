@@ -36,7 +36,7 @@ public sealed partial class NpgsqlGridDataSource<TRow>
             ?? throw new GridConfigurationException($"Grid '{_options.Id}' has no keyset paging. Call WithKeysetPaging(...) on its options.");
 
         var size = PageSize(query);
-        var (where, parameters) = GridSqlBuilder.BuildWhere(_map, query, null);
+        var (where, parameters) = GridSqlBuilder.BuildWhere(_map, query, null, _options.TimeZone);
 
         var hasCursor = plan.TryReadCursor(query.Cursor, out var backward, out var cursor);
         var rejected = !hasCursor && !string.IsNullOrEmpty(query.Cursor);
@@ -169,7 +169,7 @@ public sealed partial class NpgsqlGridDataSource<TRow>
     {
         ArgumentNullException.ThrowIfNull(query);
 
-        var (where, parameters) = GridSqlBuilder.BuildWhere(_map, query, null);
+        var (where, parameters) = GridSqlBuilder.BuildWhere(_map, query, null, _options.TimeZone);
         var orderBy = GridKeysetPlan<TRow>.Create(_options, query) is { } plan
             ? NpgsqlGridKeyset.OrderBy(plan, _keysetParts, backward: false)
             : GridSqlBuilder.BuildOrderBy(_map, query);
@@ -193,7 +193,7 @@ public sealed partial class NpgsqlGridDataSource<TRow>
     {
         ArgumentNullException.ThrowIfNull(query);
 
-        var (where, parameters) = GridSqlBuilder.BuildWhere(_map, query, null);
+        var (where, parameters) = GridSqlBuilder.BuildWhere(_map, query, null, _options.TimeZone);
         await using var session = await OpenAsync(query, cancellationToken);
         var count = await CountUpToAsync(session.Connection, where, parameters, limit, cancellationToken);
         await session.CompleteAsync(cancellationToken);

@@ -68,7 +68,18 @@ internal static class EFGridExpressionTranslator
         GridColumn<T> column,
         FilterOperator op,
         string? rawValue,
-        EFGridTextMatch textMatch = EFGridTextMatch.LowerLike)
+        EFGridTextMatch textMatch = EFGridTextMatch.LowerLike) => CreateFilter(column, op, rawValue, textMatch, null);
+
+    /// <summary>
+    /// As <see cref="CreateFilter{T}(GridColumn{T}, FilterOperator, string?, EFGridTextMatch)"/>, with the date-only
+    /// ends of a range read in <paramref name="timeZone"/> (the grid's <c>WithTimeZone</c>).
+    /// </summary>
+    public static Expression<Func<T, bool>>? CreateFilter<T>(
+        GridColumn<T> column,
+        FilterOperator op,
+        string? rawValue,
+        EFGridTextMatch textMatch,
+        TimeZoneInfo? timeZone)
     {
         var lambda = column.SelectorExpression;
         if (lambda is null)
@@ -121,7 +132,7 @@ internal static class EFGridExpressionTranslator
 
         if (op == FilterOperator.Between)
         {
-            return CreateBetween<T>(column, body, parameter, raw);
+            return CreateBetween<T>(column, body, parameter, raw, timeZone);
         }
 
         if (!column.FilterValueParser(raw, out var parsed) || parsed is null)
@@ -152,7 +163,8 @@ internal static class EFGridExpressionTranslator
         GridColumn<T> column,
         Expression body,
         ParameterExpression parameter,
-        string raw)
+        string raw,
+        TimeZoneInfo? timeZone)
     {
         var never = BuildLambda<T>(Expression.Constant(false), parameter);
         if (!FilterRange.TrySplit(raw, out var fromRaw, out var toRaw))
@@ -169,7 +181,7 @@ internal static class EFGridExpressionTranslator
                 return never;
             }
 
-            range = Compare(body, Parameter(from, body.Type), ExpressionType.GreaterThanOrEqual);
+            range = Compare(body, Parameter(FilterRange.LowerBound(from, fromRaw, timeZone), body.Type), ExpressionType.GreaterThanOrEqual);
         }
 
         if (toRaw is not null)
@@ -179,7 +191,7 @@ internal static class EFGridExpressionTranslator
                 return never;
             }
 
-            var upper = FilterRange.UpperBound(to, toRaw, out var exclusive);
+            var upper = FilterRange.UpperBound(to, toRaw, timeZone, out var exclusive);
             var below = Compare(body, Parameter(upper, body.Type), exclusive ? ExpressionType.LessThan : ExpressionType.LessThanOrEqual);
             range = range is null ? below : Expression.AndAlso(range, below);
         }

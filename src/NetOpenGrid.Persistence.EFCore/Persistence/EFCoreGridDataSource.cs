@@ -542,7 +542,7 @@ public sealed class EFCoreGridDataSource<T> :
                 continue;
             }
 
-            if (EFGridExpressionTranslator.CreateFilter(column, filter.Operator, filter.Value, _textMatch) is { } predicate)
+            if (EFGridExpressionTranslator.CreateFilter(column, filter.Operator, filter.Value, _textMatch, _options.TimeZone) is { } predicate)
             {
                 filtered = filtered.Where(predicate);
             }

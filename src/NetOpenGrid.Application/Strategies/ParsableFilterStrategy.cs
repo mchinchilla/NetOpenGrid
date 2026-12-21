@@ -40,7 +40,9 @@ internal sealed class ParsableFilterStrategy<TSource, TKey>(
         }
     }
 
-    public IFilterStrategy<TSource>? Create(FilterOperator op, string? rawValue)
+    public IFilterStrategy<TSource>? Create(FilterOperator op, string? rawValue) => Create(op, rawValue, null);
+
+    public IFilterStrategy<TSource>? Create(FilterOperator op, string? rawValue, TimeZoneInfo? timeZone)
     {
         if ((SupportedOps & FilterOperatorMapper.ToSet(op)) == 0)
         {
@@ -56,7 +58,7 @@ internal sealed class ParsableFilterStrategy<TSource, TKey>(
             case FilterOperator.In:
                 return CreateIn(rawValue ?? string.Empty);
             case FilterOperator.Between:
-                return CreateBetween(rawValue);
+                return CreateBetween(rawValue, timeZone);
         }
 
         if (!parser(rawValue ?? string.Empty, out var target))
@@ -107,9 +109,9 @@ internal sealed class ParsableFilterStrategy<TSource, TKey>(
 
     /// <summary>
     /// <c>from..to</c>, inclusive, either end optional. A date-only upper end on a date-and-time key
-    /// covers its whole day (see <see cref="FilterRange.UpperBound"/>). A null key is never in a range.
+    /// covers its whole day (see <see cref="FilterRange.UpperBound(object, string, TimeZoneInfo?, out bool)"/>). A null key is never in a range.
     /// </summary>
-    private IFilterStrategy<TSource> CreateBetween(string? rawValue)
+    private IFilterStrategy<TSource> CreateBetween(string? rawValue, TimeZoneInfo? timeZone)
     {
         if (!FilterRange.TrySplit(rawValue, out var fromRaw, out var toRaw))
         {
@@ -127,6 +129,11 @@ internal sealed class ParsableFilterStrategy<TSource, TKey>(
             return NeverMatch<TSource>.Instance;
         }
 
+        if (hasFrom && from is not null)
+        {
+            from = (TKey)FilterRange.LowerBound(from, fromRaw!, timeZone);
+        }
+
         if (hasTo)
         {
             if (!parser(toRaw!, out to) || to is null)
@@ -134,7 +141,7 @@ internal sealed class ParsableFilterStrategy<TSource, TKey>(
                 return NeverMatch<TSource>.Instance;
             }
 
-            to = (TKey)FilterRange.UpperBound(to, toRaw!, out toExclusive);
+            to = (TKey)FilterRange.UpperBound(to, toRaw!, timeZone, out toExclusive);
         }
 
         return new Lambda(item =>

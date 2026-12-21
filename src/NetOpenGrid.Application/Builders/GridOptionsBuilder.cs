@@ -41,6 +41,7 @@ public sealed class GridOptionsBuilder<T>
     private GridKeysetPaging<T>? _keyset;
     private string[] _contextParameters = [];
     private int? _filterValuesScanLimit;
+    private TimeZoneInfo? _timeZone;
     private GridAggregateRows _aggregateRows = GridAggregateRows.Footer | GridAggregateRows.GroupHeader;
     private string _emptyMessage = "No records found.";
     private Func<T, string?>? _rowKey;
@@ -158,6 +159,19 @@ public sealed class GridOptionsBuilder<T>
         }
 
         _filterValuesScanLimit = rows;
+        return this;
+    }
+
+    /// <summary>
+    /// Reads the date-only ends of range filters in <paramref name="timeZone"/>: on a date-and-time column whose
+    /// values are UTC instants (a PostgreSQL <c>timestamptz</c>, say), <c>2026-03-01..2026-03-31</c> runs from
+    /// midnight of 1 March in that zone to midnight of 1 April there. Ends with a time of day are not changed.
+    /// Without it the days are UTC days.
+    /// </summary>
+    public GridOptionsBuilder<T> WithTimeZone(TimeZoneInfo timeZone)
+    {
+        ArgumentNullException.ThrowIfNull(timeZone);
+        _timeZone = timeZone;
         return this;
     }
 
@@ -557,6 +571,7 @@ public sealed class GridOptionsBuilder<T>
             Keyset = _keyset,
             ContextParameters = _contextParameters,
             FilterValuesScanLimit = _filterValuesScanLimit,
+            TimeZone = _timeZone,
             AggregateRows = _aggregateRows,
             EmptyMessage = _emptyMessage,
             EnableRowSelection = _enableRowSelection,

@@ -165,6 +165,18 @@ public class GridSqlBuilderTests
         Assert.DoesNotContain("2026", sql, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Between_Dates_In_A_Time_Zone_Cuts_The_Days_At_Its_Midnight()
+    {
+        var zone = TimeZoneInfo.CreateCustomTimeZone("UTC-06", TimeSpan.FromHours(-6), "UTC-06", "UTC-06");
+        var (sql, ps) = GridSqlBuilder.BuildWhere(
+            DatedMap(), Q(new FilterDescriptor("createdDate", FilterOperator.Between, "2026-03-01..2026-03-31")), null, zone);
+
+        Assert.EndsWith("AND (p.creation_date >= @p0 AND p.creation_date < @p1)", sql, StringComparison.Ordinal);
+        Assert.Equal(new DateTime(2026, 3, 1, 6, 0, 0, DateTimeKind.Utc), ps[0].Value);
+        Assert.Equal(new DateTime(2026, 4, 1, 6, 0, 0, DateTimeKind.Utc), ps[1].Value);
+    }
+
     [Theory]
     [InlineData("abc..5")]
     [InlineData("5")]

@@ -84,6 +84,13 @@ public sealed class GridOptions<T>
     /// </summary>
     public int? FilterValuesScanLimit { get; init; }
 
+    /// <summary>
+    /// The zone a date-only end of a range filter is read in, on a date-and-time column (<see cref="DateTime"/> or
+    /// <see cref="DateTimeOffset"/> values that are UTC instants): the day runs from that zone's midnight to its
+    /// next one. Null (default): the days are UTC days.
+    /// </summary>
+    public TimeZoneInfo? TimeZone { get; init; }
+
     /// <summary>Drop zone above the table: drag a column header in to group by it, drag chips to reorder levels.</summary>
     public bool EnableGroupPanel { get; init; } = true;
 

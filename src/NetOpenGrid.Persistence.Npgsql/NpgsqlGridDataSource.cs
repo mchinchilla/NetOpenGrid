@@ -24,7 +24,7 @@ namespace NetOpenGrid.Persistence.Npgsql;
 /// <see cref="NpgsqlDataSource"/> per call — the pattern documented in
 /// <c>docs/connection-lifetime.md</c>. Npgsql has no MARS, so awaits are sequential.</para>
 ///
-/// <para><b>Parameter binding.</b> <see cref="GridSqlBuilder.BuildWhere"/> binds <c>In</c>
+/// <para><b>Parameter binding.</b> <see cref="GridSqlBuilder.BuildWhere(GridSqlMap, NetOpenGrid.Domain.GridQuerying.GridQuery, string?, TimeZoneInfo?)"/> binds <c>In</c>
 /// filters as a typed array parameter with an explicit <see cref="NpgsqlTypes.NpgsqlDbType"/>
 /// (<c>NpgsqlDbType.Array | elementType</c>), because Npgsql cannot infer a PG array type
 /// from a boxed <c>object[]</c> — and an empty array has nothing to infer from at all.
@@ -137,7 +137,7 @@ public sealed partial class NpgsqlGridDataSource<TRow>
     {
         ArgumentNullException.ThrowIfNull(query);
 
-        var (where, parameters) = GridSqlBuilder.BuildWhere(_map, query, null);
+        var (where, parameters) = GridSqlBuilder.BuildWhere(_map, query, null, _options.TimeZone);
         var orderBy = GridSqlBuilder.BuildOrderBy(_map, query);
 
         await using var session = await OpenAsync(query, cancellationToken);
@@ -176,7 +176,7 @@ public sealed partial class NpgsqlGridDataSource<TRow>
         }
 
         // Excel semantics: the column's own filter is excluded from its own value list.
-        var (where, parameters) = GridSqlBuilder.BuildWhere(_map, context, excludeField: column.Field);
+        var (where, parameters) = GridSqlBuilder.BuildWhere(_map, context, column.Field, _options.TimeZone);
         var alias = sqlColumn.OutputAlias;
 
         await using var session = await OpenAsync(context, cancellationToken);
@@ -221,7 +221,7 @@ public sealed partial class NpgsqlGridDataSource<TRow>
     {
         ArgumentNullException.ThrowIfNull(query);
 
-        var (where, parameters) = GridSqlBuilder.BuildWhere(_map, query, null);
+        var (where, parameters) = GridSqlBuilder.BuildWhere(_map, query, null, _options.TimeZone);
         var orderBy = GridSqlBuilder.BuildOrderBy(_map, query);
 
         await using var session = await OpenAsync(query, cancellationToken);
@@ -268,7 +268,7 @@ public sealed partial class NpgsqlGridDataSource<TRow>
     {
         ArgumentNullException.ThrowIfNull(query);
 
-        var (where, parameters) = GridSqlBuilder.BuildWhere(_map, query, null);
+        var (where, parameters) = GridSqlBuilder.BuildWhere(_map, query, null, _options.TimeZone);
         var (sql, slots) = GridSqlBuilder.BuildAggregateSelect(
             _map, where, _options.AggregateColumns.Select(static c => (c.Field, c.Aggregates)));
 

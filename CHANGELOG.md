@@ -3,6 +3,18 @@
 Los paquetes `NetOpenGrid`, `NetOpenGrid.Infrastructure`, `NetOpenGrid.Application`, `NetOpenGrid.Domain`,
 `NetOpenGrid.Persistence.EFCore` y `NetOpenGrid.Persistence.Npgsql` comparten número de versión.
 
+## 1.10.0
+
+### Nuevo
+
+- **`WithTimeZone(TimeZoneInfo)`:** los extremos de fecha sola de un filtro de rango sobre una columna de fecha y
+  hora (`DateTime`/`DateTimeOffset` con instantes UTC) se leen en esa zona: el día va de su medianoche a la
+  siguiente. En memoria, EF Core y Npgsql por igual; en SQL sigue siendo un rango sobre la columna (índices y poda de
+  particiones intactos). Sin la opción, nada cambia: los días son días UTC.
+- `FilterRange.LowerBound(parsed, raw, zona)` y `FilterRange.UpperBound(parsed, raw, zona, out exclusive)`;
+  `GridSqlBuilder.BuildWhere(map, query, excludeField, zona)`; `EFGridExpressionTranslator.CreateFilter(…, zona)`;
+  `IFilterStrategyFactory<T>.Create(op, raw, zona)` como método por defecto (una fábrica propia sigue compilando).
+
 ## 1.9.1
 
 ### Nuevo

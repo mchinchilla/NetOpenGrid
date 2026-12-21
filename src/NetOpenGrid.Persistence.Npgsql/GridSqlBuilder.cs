@@ -26,7 +26,14 @@ public static class GridSqlBuilder
     private const int MaxSearchLength = 200;
 
     public static (string Sql, IReadOnlyList<NpgsqlParameter> Parameters) BuildWhere(
-        GridSqlMap map, GridQuery query, string? excludeField)
+        GridSqlMap map, GridQuery query, string? excludeField) => BuildWhere(map, query, excludeField, null);
+
+    /// <summary>
+    /// As <see cref="BuildWhere(GridSqlMap, GridQuery, string?)"/>, with the date-only ends of range filters read in
+    /// <paramref name="timeZone"/> (the grid's <c>WithTimeZone</c>): the day starts at that zone's midnight.
+    /// </summary>
+    public static (string Sql, IReadOnlyList<NpgsqlParameter> Parameters) BuildWhere(
+        GridSqlMap map, GridQuery query, string? excludeField, TimeZoneInfo? timeZone)
     {
         ArgumentNullException.ThrowIfNull(map);
         ArgumentNullException.ThrowIfNull(query);
@@ -62,7 +69,7 @@ public static class GridSqlBuilder
                 });
             }
 
-            sb.Append(" AND ").Append(AppendCondition(column, filter, parameters));
+            sb.Append(" AND ").Append(AppendCondition(column, filter, parameters, timeZone));
         }
 
         if (!string.IsNullOrWhiteSpace(query.Search))
@@ -132,12 +139,12 @@ public static class GridSqlBuilder
     /// <c>try/catch</c> blocks in this method (the <c>In</c> JSON-array parse, and the scalar
     /// <c>Parse</c> call) convert a failure into <see cref="GridQueryException"/> — deliberately
     /// scoped to exactly the two known parse-failure paths, never a blanket wrap of this whole
-    /// method or of <see cref="BuildWhere"/>. A bug in this file (a <c>NullReferenceException</c>,
+    /// method or of <see cref="BuildWhere(GridSqlMap, NetOpenGrid.Domain.GridQuerying.GridQuery, string?, TimeZoneInfo?)"/>. A bug in this file (a <c>NullReferenceException</c>,
     /// say) must still surface as an unhandled exception into <c>ErrorHandlingMiddleware</c>'s
     /// 500 arm with its ERROR-level Serilog entry — misreporting an internal bug as "the client
     /// sent bad input" would hide it from the one channel built to catch it.</para>
     /// </summary>
-    private static string AppendCondition(GridSqlColumn column, FilterDescriptor filter, List<NpgsqlParameter> parameters)
+    private static string AppendCondition(GridSqlColumn column, FilterDescriptor filter, List<NpgsqlParameter> parameters, TimeZoneInfo? timeZone)
     {
         var col = column.SqlExpression;
 
@@ -174,7 +181,7 @@ public static class GridSqlBuilder
 
         if (filter.Operator is FilterOperator.Between)
         {
-            return AppendRange(column, filter, parameters);
+            return AppendRange(column, filter, parameters, timeZone);
         }
 
         object value;
@@ -217,7 +224,7 @@ public static class GridSqlBuilder
     /// column becomes "before the next day", like in every other engine (<see cref="FilterRange"/>).
     /// A range that does not split or does not parse is a client-input problem: 400, not 500.
     /// </summary>
-    private static string AppendRange(GridSqlColumn column, FilterDescriptor filter, List<NpgsqlParameter> parameters)
+    private static string AppendRange(GridSqlColumn column, FilterDescriptor filter, List<NpgsqlParameter> parameters, TimeZoneInfo? timeZone)
     {
         if (!FilterRange.TrySplit(filter.Value, out var fromRaw, out var toRaw))
         {
@@ -231,12 +238,12 @@ public static class GridSqlBuilder
         {
             if (fromRaw is not null)
             {
-                conditions.Add($"{col} >= {Bind(parameters, Parse(fromRaw, column.ClrType))}");
+                conditions.Add($"{col} >= {Bind(parameters, FilterRange.LowerBound(Parse(fromRaw, column.ClrType), fromRaw, timeZone))}");
             }
 
             if (toRaw is not null)
             {
-                var upper = FilterRange.UpperBound(Parse(toRaw, column.ClrType), toRaw, out var exclusive);
+                var upper = FilterRange.UpperBound(Parse(toRaw, column.ClrType), toRaw, timeZone, out var exclusive);
                 conditions.Add($"{col} {(exclusive ? "<" : "<=")} {Bind(parameters, upper)}");
             }
         }
@@ -424,7 +431,7 @@ public static class GridSqlBuilder
     /// exactly like the COUNT query (the WHERE stays inside the parens, next to the projection's
     /// own aliases). Every result is cast to <c>numeric</c> so the reader can always take a decimal.
     /// Fields missing from the map are skipped; <paramref name="where"/> is the output of
-    /// <see cref="BuildWhere"/>, so the only identifiers composed here come from the map itself.
+    /// <see cref="BuildWhere(GridSqlMap, NetOpenGrid.Domain.GridQuerying.GridQuery, string?, TimeZoneInfo?)"/>, so the only identifiers composed here come from the map itself.
     /// </summary>
     public static (string Sql, IReadOnlyList<(string Field, GridAggregate Function)> Slots) BuildAggregateSelect(
         GridSqlMap map, string where, IEnumerable<(string Field, GridAggregate Functions)> columns)

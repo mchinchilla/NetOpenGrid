@@ -78,4 +78,20 @@ public sealed class NpgsqlRuntimeTests(CallDatabase db)
         var export = await runtime.CreateExportAsync(Request(), GridExportFormats.Csv);
         Assert.Equal(AcmeCount + 1, (await CsvLinesAsync(export)).Length);
     }
+
+    [PostgresFact]
+    public async Task A_Date_Range_Is_Read_In_The_Grids_Time_Zone()
+    {
+        // Every call starts on 1 Mar 2026 between 08:00 and 08:22 UTC: still 28 Feb in UTC-10.
+        var zone = TimeZoneInfo.CreateCustomTimeZone("UTC-10", TimeSpan.FromHours(-10), "UTC-10", "UTC-10");
+        var inZone = Runtime(CallGrid.Options(extra: b => b.WithTimeZone(zone)));
+        var inUtc = Runtime(CallGrid.Options());
+        var range = ("filter", "startedAt:between:2026-02-28..2026-02-28");
+
+        var export = await inZone.CreateExportAsync(Request(range), GridExportFormats.Csv);
+        Assert.Equal(AcmeCount + 1, (await CsvLinesAsync(export)).Length);
+
+        var utc = await inUtc.CreateExportAsync(Request(range), GridExportFormats.Csv);
+        Assert.Single(await CsvLinesAsync(utc));   // header only
+    }
 }

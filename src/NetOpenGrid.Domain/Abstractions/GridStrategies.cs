@@ -20,6 +20,12 @@ public interface IFilterStrategyFactory<T>
     FilterOpSet SupportedOps { get; }
 
     IFilterStrategy<T>? Create(FilterOperator op, string? rawValue);
+
+    /// <summary>
+    /// As <see cref="Create(FilterOperator, string?)"/>, with the grid's time zone (<c>WithTimeZone</c>), in which the
+    /// date-only ends of a range are read. A factory that has no date-and-time values can leave this as it is.
+    /// </summary>
+    IFilterStrategy<T>? Create(FilterOperator op, string? rawValue, TimeZoneInfo? timeZone) => Create(op, rawValue);
 }
 
 /// <summary>Precompiled global-search matcher for a column.</summary>

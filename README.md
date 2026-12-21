@@ -924,6 +924,13 @@ En una columna de fecha y hora, un extremo superior escrito como fecha sola cubr
 (`< día siguiente`). En memoria, EF Core y Npgsql lo traducen a `col >= @desde AND col <= @hasta` (con parámetros en SQL). Es opt-in:
 una columna que no lo pide conserva exactamente sus operadores de antes.
 
+**Zona horaria de los días (`WithTimeZone`).** Sin ella, los días de un rango son días UTC. Si los valores son
+instantes UTC (un `timestamptz`) y los usuarios piensan en otra hora, `.WithTimeZone(zona)` lee los extremos de
+fecha sola en esa zona: con UTC-06, `2026-03-01..2026-03-31` va de `2026-03-01T06:00Z` (incluido) a
+`2026-04-01T06:00Z` (excluido). El filtro sigue siendo `col >= @desde AND col < @hasta` sobre la columna, así que
+usa sus índices y la poda de particiones. Un extremo con hora no cambia. Si la medianoche no existe ese día (un
+cambio de horario a las 24:00) el día empieza en la primera hora válida; si ocurre dos veces, en la primera.
+
 ---
 
 ## 🏷️ Chips de filtro: encabezados de columnas solo-filtro y etiquetas de valor
@@ -1606,6 +1613,7 @@ bloques mientras bajas, y en el DOM solo quedan los bloques cerca de lo que ves.
 | `.WithContextParameters(nombres)` | `[]` | [Parámetros de contexto](#-parámetros-de-contexto-y-montaje-por-ruta) que el grid toma de la ruta; llegan a la fuente en `GridQuery.Context` |
 | `.WithFilterValuesLimit(n)` | `200` | Valores que muestra una lista de filtro (con EF Core el resto se busca en el servidor) |
 | `.WithFilterValuesScanLimit(filas)` | — | La lista de valores mira solo las primeras `filas` filas filtradas, sin conteos |
+| `.WithTimeZone(zona)` | UTC | Zona en que se leen los extremos de fecha sola de un rango sobre fecha y hora |
 | `.AddView(name, query)` | — | Vista predefinida (validada al construir) |
 | `.WithSavedViews(bool)` | `true` | Los usuarios guardan sus propias vistas |
 | `.WithExportFormats(formats)` | `Csv \| Xlsx` | Formatos del botón y del endpoint de export |

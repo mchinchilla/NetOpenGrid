@@ -66,6 +66,28 @@ public sealed class CallExplorerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_Date_Range_Is_Read_In_The_Grids_Time_Zone()
+    {
+        // One call every hour over three UTC days; the grid's days start at 06:00 UTC (UTC-06).
+        var calls = CallData.Create().Select((call, i) =>
+        {
+            call.StartedAt = CallData.Start.Date.AddHours(i % 72);
+            return call;
+        }).ToList();
+        using var database = new CallDatabase(calls);
+        var zone = TimeZoneInfo.CreateCustomTimeZone("UTC-06", TimeSpan.FromHours(-6), "UTC-06", "UTC-06");
+        var options = CallGrid.Options(extra: b => b.WithTimeZone(zone));
+
+        var page = await database.Source(options).LoadKeysetAsync(
+            Filtered(new FilterDescriptor("startedAt", FilterOperator.Between, "2026-03-01..2026-03-01")));
+
+        var from = CallData.Start.Date.AddHours(6);
+        var expected = calls.Where(c => c.StartedAt >= from && c.StartedAt < from.AddDays(1)).Select(static c => c.Id).Order().ToList();
+        Assert.Equal(expected, page.Items.Select(static c => c.Id).Order().ToList());
+        Assert.NotEmpty(expected);
+    }
+
+    [Fact]
     public async Task A_Range_With_A_Time_Is_Taken_To_The_Instant()
     {
         var from = CallData.Start.AddMinutes(5);

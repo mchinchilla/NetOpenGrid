@@ -92,10 +92,12 @@ public static class CallGrid
         CountCap: countCap);
 
     /// <summary>The call grid, keyset-paged with the given keys (default: started desc, id desc).</summary>
-    public static GridOptions<Call> Options(Action<GridKeysetBuilder<Call>>? keys = null) =>
-        Columns()
-            .WithKeysetPaging(keys ?? (static k => k.Descending(c => c.StartedAt).Descending(c => c.Id)))
-            .Build();
+    public static GridOptions<Call> Options(Action<GridKeysetBuilder<Call>>? keys = null, Action<GridOptionsBuilder<Call>>? extra = null)
+    {
+        var builder = Columns().WithKeysetPaging(keys ?? (static k => k.Descending(c => c.StartedAt).Descending(c => c.Id)));
+        extra?.Invoke(builder);
+        return builder.Build();
+    }
 
     /// <summary>The same columns without keyset paging (page numbers, OFFSET).</summary>
     public static GridOptions<Call> PagedOptions() => Columns().Build();

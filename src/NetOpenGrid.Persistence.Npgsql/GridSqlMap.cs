@@ -31,7 +31,7 @@ public sealed record GridSqlColumn(string SqlExpression, Type ClrType, string Ou
 /// </summary>
 /// <param name="Projection">SELECT … FROM … JOIN …, with no WHERE/ORDER BY/LIMIT.</param>
 /// <param name="BaseWhere">
-/// Always-applied predicate, e.g. <c>p.active = TRUE</c>. <see cref="GridSqlBuilder.BuildWhere"/>
+/// Always-applied predicate, e.g. <c>p.active = TRUE</c>. <see cref="GridSqlBuilder.BuildWhere(GridSqlMap, NetOpenGrid.Domain.GridQuerying.GridQuery, string?, TimeZoneInfo?)"/>
 /// wraps it in parentheses before ANDing it with filters, so a top-level <c>OR</c> here is not
 /// silently defeated by <c>AND</c>'s tighter precedence — cannot be filtered away. Cannot be
 /// empty; spell "no base predicate" as the literal <c>"TRUE"</c>.

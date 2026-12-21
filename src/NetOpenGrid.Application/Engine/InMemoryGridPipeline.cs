@@ -117,7 +117,7 @@ internal static class InMemoryGridPipeline
                 continue;
             }
 
-            if (factory.Create(filter.Operator, filter.Value) is { } strategy)
+            if (factory.Create(filter.Operator, filter.Value, options.TimeZone) is { } strategy)
             {
                 predicates.Add(strategy.Matches);
             }

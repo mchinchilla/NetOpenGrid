@@ -928,6 +928,13 @@ On a date-and-time column an upper end written as a plain date covers **that who
 In memory, EF Core and Npgsql translate it to `col >= @from AND col <= @to` (with parameters in SQL). It is
 opt-in: a column that does not ask for it keeps exactly the operators it had.
 
+**Time zone of the days (`WithTimeZone`).** Without it, the days of a range are UTC days. When the values are UTC
+instants (a `timestamptz`) and users think in another time, `.WithTimeZone(zone)` reads date-only ends in that zone:
+with UTC-06, `2026-03-01..2026-03-31` runs from `2026-03-01T06:00Z` (included) to `2026-04-01T06:00Z` (excluded).
+The filter is still `col >= @from AND col < @to` on the column itself, so it uses its indexes and partition pruning.
+An end with a time of day is not changed. When midnight does not exist that day (a clock change at 24:00) the day
+starts at the first valid time; when it happens twice, at the first one.
+
 ---
 
 ## 🏷️ Filter chips: headers of filter-only columns and value labels
@@ -1609,6 +1616,7 @@ you scroll down, and only the blocks near the viewport stay in the DOM.
 | `.WithContextParameters(names)` | `[]` | [Context parameters](#-context-parameters-and-mounting-under-a-route) the grid takes from the route; they reach the source in `GridQuery.Context` |
 | `.WithFilterValuesLimit(n)` | `200` | Values a filter list shows (with EF Core the rest are found by searching on the server) |
 | `.WithFilterValuesScanLimit(rows)` | — | The value list only looks at the first `rows` filtered rows, without counts |
+| `.WithTimeZone(zone)` | UTC | Zone in which the date-only ends of a range on a date-and-time column are read |
 | `.AddView(name, query)` | — | Predefined view (validated at build) |
 | `.WithSavedViews(bool)` | `true` | Users save their own views |
 | `.WithExportFormats(formats)` | `Csv \| Xlsx` | Formats offered by the export button and endpoint |
