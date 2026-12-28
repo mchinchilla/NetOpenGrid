@@ -51,6 +51,7 @@ public sealed class JsonGridOptionsBuilder
     private IReadOnlyList<GridRowAction<JsonElement>> _rowActions = [];
     private string? _rowActionsHeader;
     private bool _rowActionsPinned;
+    private ResponsiveBreakpoint _rowActionsHideBelow;
     private bool _enableRowSelection;
     private GridSelectionScope _selectionScope = GridSelectionScope.All;
     private Func<JsonElement, bool>? _rowSelectable;
@@ -232,6 +233,7 @@ public sealed class JsonGridOptionsBuilder
         _rowActions = builder.Build();
         _rowActionsHeader = builder.HeaderText;
         _rowActionsPinned = builder.IsPinned;
+        _rowActionsHideBelow = builder.HiddenBelow;
         return this;
     }
 
@@ -376,6 +378,7 @@ public sealed class JsonGridOptionsBuilder
             RowActions = _rowActions,
             RowActionsHeader = _rowActionsHeader,
             RowActionsPinned = _rowActionsPinned,
+            RowActionsHideBelow = _rowActionsHideBelow,
             NavLinks = _navLinks.ToArray()
         };
     }

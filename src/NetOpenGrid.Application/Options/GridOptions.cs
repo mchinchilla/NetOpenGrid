@@ -162,6 +162,9 @@ public sealed class GridOptions<T>
     /// <summary>Keeps the actions column stuck to the right edge during horizontal scroll.</summary>
     public bool RowActionsPinned { get; init; }
 
+    /// <summary>The breakpoint below which the actions column is hidden; <c>None</c> always shows it.</summary>
+    public ResponsiveBreakpoint RowActionsHideBelow { get; init; }
+
     /// <summary>Header of the actions column; null uses the localized "Actions".</summary>
     public string? RowActionsHeader { get; init; }
 

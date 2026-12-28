@@ -60,6 +60,7 @@ public sealed class GridOptionsBuilder<T>
     private IReadOnlyList<GridRowAction<T>> _rowActions = [];
     private string? _rowActionsHeader;
     private bool _rowActionsPinned;
+    private ResponsiveBreakpoint _rowActionsHideBelow;
     private List<GridNavLink> _navLinks = [];
 
     public GridOptionsBuilder<T> WithId(string id)
@@ -456,6 +457,7 @@ public sealed class GridOptionsBuilder<T>
         _rowActions = builder.Build();
         _rowActionsHeader = builder.HeaderText;
         _rowActionsPinned = builder.IsPinned;
+        _rowActionsHideBelow = builder.HiddenBelow;
         return this;
     }
 
@@ -602,6 +604,7 @@ public sealed class GridOptionsBuilder<T>
             RowActions = _rowActions,
             RowActionsHeader = _rowActionsHeader,
             RowActionsPinned = _rowActionsPinned,
+            RowActionsHideBelow = _rowActionsHideBelow,
             NavLinks = _navLinks.ToArray()
         };
     }

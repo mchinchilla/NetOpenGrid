@@ -1,4 +1,5 @@
 using NetOpenGrid.Domain;
+using NetOpenGrid.Domain.Columns;
 
 namespace NetOpenGrid.Application.Options;
 
@@ -41,6 +42,19 @@ public sealed class GridRowActionsBuilder<T>
     public GridRowActionsBuilder<T> Pinned(bool pinned = true)
     {
         IsPinned = pinned;
+        return this;
+    }
+
+    /// <summary>The breakpoint below which the actions column is hidden.</summary>
+    public ResponsiveBreakpoint HiddenBelow { get; private set; }
+
+    /// <summary>
+    /// Hides the actions column below a breakpoint, as <c>HideBelow</c> does for a data column: on a phone it takes
+    /// the width of the data. Offer the actions elsewhere there (the row detail, the record's page).
+    /// </summary>
+    public GridRowActionsBuilder<T> HideBelow(ResponsiveBreakpoint breakpoint)
+    {
+        HiddenBelow = breakpoint;
         return this;
     }
 
