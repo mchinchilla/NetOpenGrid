@@ -107,7 +107,8 @@ public partial class DeferredLoadTests : IAsyncLifetime
         Assert.False(keyset.GetProperty("hasNext").GetBoolean());
         Assert.Equal(string.Empty, keyset.GetProperty("next").GetString());
         Assert.Equal("unknown", keyset.GetProperty("count").GetString());
-        Assert.Contains("data-netgrid-pager=\"keyset\"", html, StringComparison.Ordinal);
+        // Two lines when they do not fit: three buttons and a select are wider than a phone.
+        Assert.Contains("<div class=\"flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm\" data-netgrid-pager=\"keyset\">", html, StringComparison.Ordinal);
     }
 
     [Fact]

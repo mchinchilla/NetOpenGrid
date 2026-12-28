@@ -59,6 +59,7 @@ public sealed class GridHtmlRenderer<TItem>
     private readonly NetOpenGridAssetOptions _assetOptions;
     private readonly NetOpenGridLocalizationOptions _locale;
     private readonly IReadOnlyList<GridColumn<TItem>> _visibleColumns;
+    private readonly string _actionsClass;
     private readonly ObjectPool<StringBuilder> _stringBuilderPool;
     private readonly bool _hasConditionalBulkActions;
 
@@ -70,6 +71,7 @@ public sealed class GridHtmlRenderer<TItem>
         _assetOptions = assetOptions;
         _locale = localizationOptions ?? new NetOpenGridLocalizationOptions();
         _visibleColumns = options.DisplayColumns;
+        _actionsClass = ResponsiveClass(options.RowActionsHideBelow);
         _hasConditionalBulkActions = options.BulkActions.Any(static a => a.When is not null);
         _stringBuilderPool = new DefaultObjectPoolProvider()
             .CreateStringBuilderPool(initialCapacity: 4096, maximumRetainedCapacity: 256 * 1024);
@@ -357,8 +359,10 @@ public sealed class GridHtmlRenderer<TItem>
             // Under a pinned actions column the empty cell must stick too, or the scrolled
             // columns show through it.
             w.Write(_options.RowActionsPinned
-                ? "<td data-pin-right=\"__actions\" class=\"right-0 sticky z-10 border-l border-neutral-200 bg-neutral-50 dark:border-neutral-800 dark:bg-[color:color-mix(in_oklab,var(--color-neutral-800)_60%,var(--color-neutral-900))]\"></td>"
-                : "<td></td>");
+                ? "<td data-pin-right=\"__actions\" class=\"" + _actionsClass + "right-0 sticky z-10 border-l border-neutral-200 bg-neutral-50 dark:border-neutral-800 dark:bg-[color:color-mix(in_oklab,var(--color-neutral-800)_60%,var(--color-neutral-900))]\"></td>"
+                : _options.RowActionsHideBelow is ResponsiveBreakpoint.None
+                    ? "<td></td>"
+                    : "<td class=\"" + _actionsClass + "\"></td>");
         }
     }
 
@@ -797,7 +801,7 @@ public sealed class GridHtmlRenderer<TItem>
 
         w.Write("<span class=\"text-sm text-neutral-500 dark:text-neutral-400\" x-text=\"recordsLabel\"></span>");
 
-        w.Write("<div class=\"relative ml-auto w-full max-w-xs sm:w-64\">");
+        w.Write("<div class=\"relative w-full sm:ml-auto sm:w-64\">");
         w.Write("<span class=\"pointer-events-none absolute left-3 top-2 text-neutral-400\">");
         w.Write(SearchIcon);
         w.Write("</span>");
@@ -1091,8 +1095,9 @@ public sealed class GridHtmlRenderer<TItem>
         // No border at rest: a dashed frame competes with the table card for attention. A faint
         // band marks the zone, and the brand ring only shows while a header is being dragged over
         // it, which is the only moment the drop target matters.
+        // Empty, it is no use on a phone: a finger does not drag a header. The select groups there, and the chips show.
         w.Write("\" class=\"flex min-h-10 flex-wrap items-center gap-2 rounded-lg bg-neutral-100/70 px-3 py-1.5 text-sm transition dark:bg-neutral-800/40\"");
-        w.Write(" :class=\"groupDropActive ? 'ring-2 ring-brand-500/60 bg-brand-50/70 dark:ring-brand-400/60 dark:bg-brand-900/20' : ''\"");
+        w.Write(" :class=\"[groupDropActive ? 'ring-2 ring-brand-500/60 bg-brand-50/70 dark:ring-brand-400/60 dark:bg-brand-900/20' : '', groupBy.length ? '' : 'max-md:hidden']\"");
         w.Write(" @dragover.prevent=\"onGroupPanelDragOver($event)\" @dragleave=\"groupDropActive = false\" @drop.prevent=\"onGroupPanelDrop($event)\">");
 
         w.Write("<span x-show=\"groupBy.length === 0\" class=\"text-neutral-600 select-none dark:text-neutral-400\">");
@@ -1324,8 +1329,8 @@ public sealed class GridHtmlRenderer<TItem>
         if (_options.HasRowActions)
         {
             w.Write(_options.RowActionsPinned
-                ? "<th scope=\"col\" data-actions data-pin-right=\"__actions\" class=\"right-0 sticky z-30 border-l border-neutral-200 bg-neutral-50 px-4 py-3 text-right font-medium text-neutral-600 select-none dark:border-neutral-800 dark:bg-[color:color-mix(in_oklab,var(--color-neutral-800)_60%,var(--color-neutral-900))] dark:text-neutral-300\">"
-                : "<th scope=\"col\" data-actions class=\"px-4 py-3 text-right font-medium text-neutral-600 select-none dark:text-neutral-300\">");
+                ? "<th scope=\"col\" data-actions data-pin-right=\"__actions\" class=\"" + _actionsClass + "right-0 sticky z-30 border-l border-neutral-200 bg-neutral-50 px-4 py-3 text-right font-medium text-neutral-600 select-none dark:border-neutral-800 dark:bg-[color:color-mix(in_oklab,var(--color-neutral-800)_60%,var(--color-neutral-900))] dark:text-neutral-300\">"
+                : "<th scope=\"col\" data-actions class=\"" + _actionsClass + "px-4 py-3 text-right font-medium text-neutral-600 select-none dark:text-neutral-300\">");
             AppendEncoded(w, _options.RowActionsHeader is { } header ? T(header) : L("actions.header"));
             w.Write("</th>");
         }
@@ -1470,9 +1475,9 @@ public sealed class GridHtmlRenderer<TItem>
     /// </summary>
     private void AppendKeysetPager(TextWriter w)
     {
-        w.Write("<div class=\"flex items-center justify-between text-sm\" data-netgrid-pager=\"keyset\">");
+        w.Write("<div class=\"flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm\" data-netgrid-pager=\"keyset\">");
         w.Write("<span class=\"text-neutral-500 dark:text-neutral-400\" x-text=\"rangeLabel\"></span>");
-        w.Write("<div class=\"flex items-center gap-2\">");
+        w.Write("<div class=\"flex flex-wrap items-center gap-2\">");
         AppendPageSizeSelect(w);
         w.Write("<button type=\"button\" class=\"btn-ghost\" :disabled=\"!hasPrevPage\" @click=\"goFirst()\">");
         w.Write(L("pager.first"));
@@ -1513,10 +1518,10 @@ public sealed class GridHtmlRenderer<TItem>
         }
 
         w.Write(_options.VirtualScroll is null
-            ? "<div class=\"flex items-center justify-between text-sm\">"
-            : "<div class=\"flex items-center justify-between text-sm\" x-show=\"!isVirtual()\">");
+            ? "<div class=\"flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm\">"
+            : "<div class=\"flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm\" x-show=\"!isVirtual()\">");
         w.Write("<span class=\"text-neutral-500 dark:text-neutral-400\" x-text=\"rangeLabel\"></span>");
-        w.Write("<div class=\"flex items-center gap-2\">");
+        w.Write("<div class=\"flex flex-wrap items-center gap-2\">");
         AppendPageSizeSelect(w);
         w.Write("<button type=\"button\" class=\"btn-ghost\" :disabled=\"page <= 1\" @click=\"go(-1)\">");
         w.Write(L("pager.prev"));
@@ -1837,8 +1842,8 @@ public sealed class GridHtmlRenderer<TItem>
     private void AppendRowActions(TextWriter w, TItem item)
     {
         w.Write(_options.RowActionsPinned
-            ? "<td data-actions data-pin-right=\"__actions\" class=\"right-0 sticky z-10 whitespace-nowrap border-l border-neutral-100 bg-white px-4 py-2.5 text-right align-middle dark:border-neutral-800/60 dark:bg-neutral-900\"><div class=\"inline-flex items-center gap-3\">"
-            : "<td data-actions class=\"whitespace-nowrap px-4 py-2.5 text-right align-middle\"><div class=\"inline-flex items-center gap-3\">");
+            ? "<td data-actions data-pin-right=\"__actions\" class=\"" + _actionsClass + "right-0 sticky z-10 whitespace-nowrap border-l border-neutral-100 bg-white px-4 py-2.5 text-right align-middle dark:border-neutral-800/60 dark:bg-neutral-900\"><div class=\"inline-flex items-center gap-3\">"
+            : "<td data-actions class=\"" + _actionsClass + "whitespace-nowrap px-4 py-2.5 text-right align-middle\"><div class=\"inline-flex items-center gap-3\">");
 
         string? key = null;
         var keyResolved = false;
