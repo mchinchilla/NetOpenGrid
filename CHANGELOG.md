@@ -3,6 +3,19 @@
 Los paquetes `NetOpenGrid`, `NetOpenGrid.Infrastructure`, `NetOpenGrid.Application`, `NetOpenGrid.Domain`,
 `NetOpenGrid.Persistence.EFCore` y `NetOpenGrid.Persistence.Npgsql` comparten número de versión.
 
+## 1.13.0
+
+### Nuevo
+
+- **`WithRowActions(a => a.HideBelow(ResponsiveBreakpoint.Md))`:** oculta la columna de acciones por debajo de un ancho,
+  como `HideBelow` en una columna de datos. En el teléfono le quitaba el espacio a los datos; ofrezca ahí las acciones
+  en el detalle de la fila o en la página del registro.
+
+### Corregido
+
+- **Teléfono:** el paginador pasa a dos renglones en vez de ensanchar la página; el buscador ocupa todo el ancho; y la
+  zona «Arrastra aquí…», vacía, no se muestra por debajo de `md` (un dedo no arrastra encabezados: queda «Agrupar por…»).
+
 ## 1.12.0
 
 ### Nuevo
