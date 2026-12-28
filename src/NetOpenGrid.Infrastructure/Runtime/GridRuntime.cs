@@ -1125,7 +1125,8 @@ public sealed class GridRuntime<TItem> : IGridRuntime
             RoutePrefix = ResolveRoutePrefix(values),
             UrlState = render.UrlState,
             Detached = render.Detached,
-            Deferred = deferred
+            Deferred = deferred,
+            ExportHidden = values.ExportHidden
         });
     }
 

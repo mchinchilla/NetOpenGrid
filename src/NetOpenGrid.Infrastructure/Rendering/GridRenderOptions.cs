@@ -49,4 +49,7 @@ public sealed class GridRenderOptions<TItem>
     /// page result has, and the client is told in the state block.
     /// </summary>
     public bool Deferred { get; init; }
+
+    /// <summary>This render offers no way of exporting, whatever formats the grid has.</summary>
+    public bool ExportHidden { get; init; }
 }

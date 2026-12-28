@@ -1416,6 +1416,9 @@ filtro, búsqueda, orden, orden de columnas (`cols`) y columnas ocultas (`hide`)
   se rechaza (por la guarda o por el límite), el motivo aparece en el grid y el usuario no sale de la página. Si se
   sirve, el navegador va al archivo como antes, en streaming. Un grid sin guarda no cambia en nada: ni el HTML ni el
   botón.
+- **Sin export para quien no puede descargar (1.14):** `Request.ToGridRequestValues().WithoutExport()` al pintar el grid
+  quita el botón de la barra y el de la selección, solo en ese render. No cierra el endpoint: eso va en su autorización
+  (`MapNetOpenGrid().RequireAuthorization(…)`) o en `WithExportGuard`.
 - **Formato distinto al de pantalla:** `.ExportFormat(valor => texto)` por columna. El archivo (CSV y xlsx) lleva ese
   texto y nada más del valor, por ejemplo un número enmascarado: `c.ExportFormat(n => n[..^4] + "****")`. En xlsx la
   celda va como texto, no como el número o la fecha tipados.

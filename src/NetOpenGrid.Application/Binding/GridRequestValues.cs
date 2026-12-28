@@ -192,6 +192,24 @@ public sealed class GridRequestValues
     }
 
     /// <summary>
+    /// Whether this render leaves out every way of exporting (the toolbar button and the one of the selection bar),
+    /// whatever the grid was configured with: this user may read the rows but not download them.
+    /// </summary>
+    /// <remarks>
+    /// It only shapes the page. Whether <c>…/export</c> answers is decided by the host, with the authorization of the
+    /// endpoints or with <c>WithExportGuard</c>.
+    /// </remarks>
+    public bool ExportHidden { get; private set; }
+
+    /// <summary>The same values, for a render that offers no export (see <see cref="ExportHidden"/>).</summary>
+    public GridRequestValues WithoutExport(bool hidden = true)
+    {
+        var copy = Copy();
+        copy.ExportHidden = hidden;
+        return copy;
+    }
+
+    /// <summary>
     /// The same request (services, context, paths and the rest) with these parameters in place of
     /// its own.
     /// </summary>

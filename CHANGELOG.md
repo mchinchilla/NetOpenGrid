@@ -3,6 +3,14 @@
 Los paquetes `NetOpenGrid`, `NetOpenGrid.Infrastructure`, `NetOpenGrid.Application`, `NetOpenGrid.Domain`,
 `NetOpenGrid.Persistence.EFCore` y `NetOpenGrid.Persistence.Npgsql` comparten número de versión.
 
+## 1.14.0
+
+### Nuevo
+
+- **`GridRequestValues.WithoutExport()`:** un render sin export, para un usuario que puede ver pero no descargar. Quita el
+  botón de la barra (menú o directo), el de la selección y su aviso. Solo da forma a la página: si `…/export` responde o
+  no lo decide la aplicación, con la autorización de los endpoints o con `WithExportGuard`.
+
 ## 1.13.0
 
 ### Nuevo

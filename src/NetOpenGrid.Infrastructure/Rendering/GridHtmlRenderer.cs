@@ -537,7 +537,7 @@ public sealed class GridHtmlRenderer<TItem>
         try
         {
             using var writer = new StringWriter(sb);
-            AppendGridRoot(writer, initialResult, ResolveColumns(render.ColumnOrder), render.Totals, render.HiddenFields, prefix, render.Deferred);
+            AppendGridRoot(writer, initialResult, ResolveColumns(render.ColumnOrder), render.Totals, render.HiddenFields, prefix, render.Deferred, render.ExportHidden ? GridExportFormats.None : _options.ExportFormats & GridExportFormats.All, !render.ExportHidden);
             AppendStateScript(writer, initialResult.Page, render, prefix);
             return ValueTask.FromResult(sb.ToString());
         }
@@ -733,7 +733,7 @@ public sealed class GridHtmlRenderer<TItem>
         w.Write("</nav></div></header>");
     }
 
-    private void AppendGridRoot(TextWriter w, GridExecutionResult<TItem> initialResult, IReadOnlyList<GridColumn<TItem>> columns, GridAggregates? totals, IReadOnlySet<string>? hiddenFields, string routePrefix, bool deferred)
+    private void AppendGridRoot(TextWriter w, GridExecutionResult<TItem> initialResult, IReadOnlyList<GridColumn<TItem>> columns, GridAggregates? totals, IReadOnlySet<string>? hiddenFields, string routePrefix, bool deferred, GridExportFormats formats, bool exportSelection)
     {
         w.Write("<div id=\"");
         AppendEncoded(w, _options.Id);
@@ -750,7 +750,7 @@ public sealed class GridHtmlRenderer<TItem>
 
         // Master and detail: the element of the host page the detail of the active row goes to.
         // Only a grid with an export guard asks before exporting (1.12): the others export as they always did.
-        if (_options.ExportGuard is not null && (_options.ExportFormats & GridExportFormats.All) != GridExportFormats.None)
+        if (_options.ExportGuard is not null && formats != GridExportFormats.None)
         {
             w.Write(" data-export-check=\"1\"");
         }
@@ -764,21 +764,21 @@ public sealed class GridHtmlRenderer<TItem>
 
         w.Write('>');
 
-        AppendToolbar(w);
-        AppendExportNotice(w);
+        AppendToolbar(w, formats);
+        AppendExportNotice(w, formats);
         AppendFilterChips(w);
         AppendTableCard(w, initialResult, columns, totals, hiddenFields, deferred);
         AppendPager(w);
 
         if (_options.EnableRowSelection && _options.RowKey is not null)
         {
-            AppendSelectionBar(w, routePrefix);
+            AppendSelectionBar(w, routePrefix, exportSelection);
         }
 
         w.Write("</div>");
     }
 
-    private void AppendToolbar(TextWriter w)
+    private void AppendToolbar(TextWriter w, GridExportFormats formats)
     {
         var debounceMs = Math.Max(_options.DebounceMilliseconds, 0);
 
@@ -856,7 +856,7 @@ public sealed class GridHtmlRenderer<TItem>
             w.Write("</button>");
         }
 
-        AppendExportControl(w);
+        AppendExportControl(w, formats);
 
         w.Write("<span x-show=\"loading\" x-cloak aria-hidden=\"true\">");
         w.Write(SpinnerIcon);
@@ -868,9 +868,8 @@ public sealed class GridHtmlRenderer<TItem>
     /// Export button: nothing when every format is off, a direct button for a single format, and a
     /// small menu (CSV / Excel) when both are on.
     /// </summary>
-    private void AppendExportControl(TextWriter w)
+    private void AppendExportControl(TextWriter w, GridExportFormats formats)
     {
-        var formats = _options.ExportFormats & GridExportFormats.All;
         if (formats == GridExportFormats.None)
         {
             return;
@@ -917,9 +916,9 @@ public sealed class GridHtmlRenderer<TItem>
     /// (x-text), never HTML. It goes away with the next export or when the view changes. Only on a grid with an
     /// export guard, so a grid without one renders as before.
     /// </summary>
-    private void AppendExportNotice(TextWriter w)
+    private void AppendExportNotice(TextWriter w, GridExportFormats formats)
     {
-        if (_options.ExportGuard is null || (_options.ExportFormats & GridExportFormats.All) == GridExportFormats.None)
+        if (_options.ExportGuard is null || formats == GridExportFormats.None)
         {
             return;
         }
@@ -1533,7 +1532,7 @@ public sealed class GridHtmlRenderer<TItem>
         w.Write("</div></div>");
     }
 
-    private void AppendSelectionBar(TextWriter w, string routePrefix)
+    private void AppendSelectionBar(TextWriter w, string routePrefix, bool export)
     {
         w.Write("<div x-show=\"selected.length > 0\" x-cloak x-transition ");
         w.Write("class=\"fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-4 rounded-full bg-neutral-900 px-5 py-2.5 text-white shadow-lg dark:bg-white dark:text-neutral-900\">");
@@ -1573,15 +1572,19 @@ public sealed class GridHtmlRenderer<TItem>
             w.Write("</span></button>");
         }
 
-        // hx-boost="false": in a boosted host htmx would post this through ajax and swap the page instead of downloading.
-        w.Write("<form method=\"post\" hx-boost=\"false\" :action=\"");
-        AppendJsQuoted(w, routePrefix);
-        w.Write(" + '/' + id + '/export'\" class=\"contents\">");
-        w.Write("<input type=\"hidden\" name=\"ids\" :value=\"selected.join(',')\">");
-        w.Write("<button type=\"submit\" class=\"btn-primary-sm\" :disabled=\"bulkBusy\">");
-        w.Write(L("select.export"));
-        w.Write("</button>");
-        w.Write("</form>");
+        if (export)
+        {
+            // hx-boost="false": in a boosted host htmx would post this through ajax and swap the page instead of downloading.
+            w.Write("<form method=\"post\" hx-boost=\"false\" :action=\"");
+            AppendJsQuoted(w, routePrefix);
+            w.Write(" + '/' + id + '/export'\" class=\"contents\">");
+            w.Write("<input type=\"hidden\" name=\"ids\" :value=\"selected.join(',')\">");
+            w.Write("<button type=\"submit\" class=\"btn-primary-sm\" :disabled=\"bulkBusy\">");
+            w.Write(L("select.export"));
+            w.Write("</button>");
+            w.Write("</form>");
+        }
+
         w.Write("<button type=\"button\" class=\"cursor-pointer text-sm underline underline-offset-2 opacity-80 hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40\" :disabled=\"bulkBusy\" @click=\"clearSelection()\">");
         w.Write(L("select.clear"));
         w.Write("</button>");
