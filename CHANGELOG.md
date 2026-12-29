@@ -3,6 +3,14 @@
 Los paquetes `NetOpenGrid`, `NetOpenGrid.Infrastructure`, `NetOpenGrid.Application`, `NetOpenGrid.Domain`,
 `NetOpenGrid.Persistence.EFCore` y `NetOpenGrid.Persistence.Npgsql` comparten número de versión.
 
+## 1.15.0
+
+### Nuevo
+
+- **`NpgsqlGridDatabase`:** un `NpgsqlGridDataSource` que pregunta en qué base leer cada llamada, para inquilinos que no viven
+  todos en la misma. Vale para la página, los valores de filtro, los grupos, los totales, el keyset y el export, y se combina
+  con el ámbito (`NpgsqlGridScope`). Los constructores de antes no cambian.
+
 ## 1.14.0
 
 ### Nuevo

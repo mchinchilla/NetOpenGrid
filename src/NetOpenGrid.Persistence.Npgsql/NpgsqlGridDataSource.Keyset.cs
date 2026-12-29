@@ -8,6 +8,14 @@ using NetOpenGrid.Domain.Results;
 namespace NetOpenGrid.Persistence.Npgsql;
 
 /// <summary>
+/// The database a call of <see cref="NpgsqlGridDataSource{TRow}"/> reads, for a host whose tenants do not
+/// all live in the same one. Asked once per connection the call opens, with the tenant taken from
+/// <see cref="GridQuery.Context"/> (the request's services, never a route or query value the browser can
+/// change). The host owns the data sources it returns: they are not disposed here. Throwing fails the call.
+/// </summary>
+public delegate ValueTask<NpgsqlDataSource> NpgsqlGridDatabase(GridQuery query, CancellationToken cancellationToken);
+
+/// <summary>
 /// What runs first in the transaction of every call of a scoped <see cref="NpgsqlGridDataSource{TRow}"/>,
 /// before anything is read: typically <c>SELECT set_config('app.tenant_id', @tenant, true)</c> with
 /// the tenant taken from <see cref="GridQuery.Context"/> (the request's services, never a route or
@@ -267,7 +275,8 @@ public sealed partial class NpgsqlGridDataSource<TRow>
     /// </summary>
     private async ValueTask<Session> OpenAsync(GridQuery query, CancellationToken cancellationToken)
     {
-        var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        var dataSource = _dataSource ?? await _database!(query, cancellationToken);
+        var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         if (_scope is null)
         {
             return new Session(connection, null);

@@ -744,6 +744,19 @@ commands (count, page, values, groups, totals, keyset, export), and commits when
 
 ---
 
+### 🗄️ One database per tenant with Npgsql (1.15.0)
+
+When some tenants have a database of their own, pass a function (`NpgsqlGridDatabase`) instead of the `NpgsqlDataSource`. It is asked
+on every call, and everything that call does (count, page, values, groups, totals, keyset, export) is read there, with the scope if any.
+
+```csharp
+(sp, opts) => new NpgsqlGridDataSource<Invoice>(
+    (query, ct) => databases.ForAsync(CurrentTenant(query.Context.Services), ct), // ValueTask<NpgsqlDataSource>
+    map, opts, scope)
+```
+
+Take the tenant from the request's services, never from the route or the query. The data sources it returns are yours: the grid does
+not dispose them. When the function throws, the call fails without reading anything.
 
 ## 🧮 Several grids in one page
 
@@ -1969,6 +1982,7 @@ NOG_TEST_POSTGRES="Host=localhost;Port=5432;Username=postgres;Password=…;Datab
 - [x] `NpgsqlGridDataSource<T>`: PostgreSQL push-down via `GridSqlMap` / `GridSqlBuilder`
   - [x] `GridSqlMap.CountCap`: capped count (`TotalCountIsCapped`, pager "more than N"); `GridSqlMap.SearchPredicateSql`: custom search predicate using `@q`, replacing the OR over `Searchable` columns. Virtual-scroll grids never use the cap (exact count). (1.4.0)
   - [x] Per-call scope (`NpgsqlGridScope`, one transaction for row-level security) and keyset paging with `GridSqlMap.KeyColumns`. (1.9.0)
+  - [x] One database per tenant (`NpgsqlGridDatabase`). (1.15.0)
 - [x] Excel-style filters with per-value counts
 - [x] Pinned and reorderable columns
 - [x] Client label i18n

@@ -200,4 +200,54 @@ public sealed class NpgsqlScopeTests(CallDatabase db)
         // The pooled connection is still good, and still clean.
         Assert.Equal(CountOf("acme"), (await Scoped().LoadAsync(For("acme"))).TotalCount);
     }
+
+    // ---- One database per tenant (NpgsqlGridDatabase) ----
+
+    [PostgresFact]
+    public async Task Every_Call_Reads_The_Database_Chosen_For_Its_Query()
+    {
+        // "acme" has a database of its own; the others share one that cannot be reached, so a call
+        // that ignored the choice would fail.
+        await using var unreachable = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Timeout=1");
+        var asked = new List<string>();
+        ValueTask<NpgsqlDataSource> Choose(GridQuery query, CancellationToken ct)
+        {
+            var tenant = query.Context["tenant"]!;
+            asked.Add(tenant);
+            return ValueTask.FromResult(tenant == "acme" ? db.App : unreachable);
+        }
+
+        var paged = new NpgsqlGridDataSource<Call>(Choose, CallGrid.Map(), CallGrid.PagedOptions(), CallDatabase.ScopeToTenant);
+        var keyset = new NpgsqlGridDataSource<Call>(Choose, CallGrid.Map(), CallGrid.Options(), CallDatabase.ScopeToTenant);
+        Assert.True(CallGrid.PagedOptions().TryGetColumn("direction", out var direction));
+
+        Assert.Equal(CountOf("acme"), (await paged.LoadAsync(For("acme"))).TotalCount);
+        Assert.Equal(CountOf("acme"), (await paged.GetValuesAsync(direction!, For("acme"))).Values.Sum(v => v.Count));
+        Assert.Equal(CountOf("acme"), (await paged.LoadGroupedAsync(For("acme") with { GroupBy = ["direction"] })).Groups.Sum(g => g.Count));
+        Assert.Equal(CountOf("acme"), (await paged.GetAggregatesAsync(For("acme"))).For("id")!.Count);
+        Assert.Equal(20, (await keyset.LoadKeysetAsync(For("acme", size: 20))).Items.Count);
+        Assert.Equal(CountOf("acme"), await keyset.CountUpToAsync(For("acme"), 1_000));
+        var streamed = 0;
+        await foreach (var _ in keyset.StreamAsync(For("acme")))
+        {
+            streamed++;
+        }
+
+        Assert.Equal(CountOf("acme"), streamed);
+        Assert.Equal(Enumerable.Repeat("acme", 7), asked);
+        await Assert.ThrowsAnyAsync<NpgsqlException>(async () => await paged.LoadAsync(For("globex")));
+    }
+
+    [PostgresFact]
+    public async Task A_Choice_That_Fails_Fails_The_Call()
+    {
+        var source = new NpgsqlGridDataSource<Call>(
+            static (_, _) => throw new InvalidOperationException("moving"), CallGrid.Map(), CallGrid.PagedOptions(), CallDatabase.ScopeToTenant);
+
+        Assert.Equal("moving", (await Assert.ThrowsAsync<InvalidOperationException>(async () => await source.LoadAsync(For("acme")))).Message);
+    }
+
+    [Fact]
+    public void The_Database_Choice_Is_Required() =>
+        Assert.Throws<ArgumentNullException>(() => new NpgsqlGridDataSource<Call>((NpgsqlGridDatabase)null!, CallGrid.Map(), CallGrid.PagedOptions()));
 }

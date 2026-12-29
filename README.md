@@ -742,6 +742,19 @@ todos sus comandos (conteo, página, valores, grupos, totales, keyset, export), 
 
 ---
 
+### 🗄️ Una base por inquilino con Npgsql (1.15.0)
+
+Si algún inquilino tiene su propia base, pase una función (`NpgsqlGridDatabase`) en vez del `NpgsqlDataSource`. Se le pregunta en
+cada llamada, y todo lo de esa llamada (conteo, página, valores, grupos, totales, keyset, export) se lee ahí, con el ámbito si lo hay.
+
+```csharp
+(sp, opts) => new NpgsqlGridDataSource<Factura>(
+    (query, ct) => databases.ForAsync(CurrentTenant(query.Context.Services), ct), // ValueTask<NpgsqlDataSource>
+    map, opts, scope)
+```
+
+El inquilino sale de los servicios del request, nunca de la ruta ni de la query. Las fuentes que devuelve son suyas: el grid no las
+libera. Si la función lanza, la llamada falla sin leer nada.
 
 ## 🧮 Varios grids en una página
 
@@ -1969,6 +1982,7 @@ NOG_TEST_POSTGRES="Host=localhost;Port=5432;Username=postgres;Password=…;Datab
 - [x] `NpgsqlGridDataSource<T>`: push-down a PostgreSQL con `GridSqlMap` / `GridSqlBuilder`
   - [x] `GridSqlMap.CountCap`: conteo con tope (`TotalCountIsCapped`, pager "más de N"); `GridSqlMap.SearchPredicateSql`: predicado de búsqueda propio con `@q` que reemplaza el OR de columnas `Searchable`. Las grids con scroll virtual nunca usan el tope (conteo exacto). (1.4.0)
   - [x] Ámbito por llamada (`NpgsqlGridScope`, una transacción para row-level security) y paginación keyset con `GridSqlMap.KeyColumns`. (1.9.0)
+  - [x] Una base por inquilino (`NpgsqlGridDatabase`). (1.15.0)
 - [x] Filtros tipo Excel con conteo por valor
 - [x] Columnas fijadas (pin) y reordenables
 - [x] i18n de labels del cliente

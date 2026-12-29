@@ -97,6 +97,10 @@ namespace NetOpenGrid.Persistence.Npgsql;
 /// scope that throws fails the call before anything is read. Without a scope a call runs as before,
 /// on a connection with no transaction.</para>
 ///
+/// <para><b>One database per tenant.</b> Built with an <see cref="NpgsqlGridDatabase"/>, every call asks
+/// it for the database to read, and everything the call does (counts, page, value lists, groups,
+/// totals, keyset pages, exports) happens there. With a scope too, the scope runs in that database.</para>
+///
 /// <para><b>Keyset paging.</b> A grid with <c>WithKeysetPaging</c> is served by
 /// <see cref="LoadKeysetAsync"/>: the sort columns come from the map's <see cref="GridSqlMap.Columns"/>
 /// and a declared key from the column whose output alias is the key's property, or from
@@ -109,7 +113,8 @@ public sealed partial class NpgsqlGridDataSource<TRow>
       IGridKeysetSource<TRow>, IGridStreamingSource<TRow>
     where TRow : class
 {
-    private readonly NpgsqlDataSource _dataSource;
+    private readonly NpgsqlDataSource? _dataSource;
+    private readonly NpgsqlGridDatabase? _database;
     private readonly GridSqlMap _map;
     private readonly GridOptions<TRow> _options;
     private readonly NpgsqlGridScope? _scope;
@@ -125,8 +130,19 @@ public sealed partial class NpgsqlGridDataSource<TRow>
     /// (see "Scope" in the class remarks). Null runs without a transaction, as the other constructor.
     /// </summary>
     public NpgsqlGridDataSource(NpgsqlDataSource dataSource, GridSqlMap map, GridOptions<TRow> options, NpgsqlGridScope? scope)
-    {
+        : this(map, options, scope) =>
         _dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
+
+    /// <summary>
+    /// A source that asks <paramref name="database"/> which database each call reads, for tenants that
+    /// live in different ones (see "One database per tenant" in the class remarks).
+    /// </summary>
+    public NpgsqlGridDataSource(NpgsqlGridDatabase database, GridSqlMap map, GridOptions<TRow> options, NpgsqlGridScope? scope = null)
+        : this(map, options, scope) =>
+        _database = database ?? throw new ArgumentNullException(nameof(database));
+
+    private NpgsqlGridDataSource(GridSqlMap map, GridOptions<TRow> options, NpgsqlGridScope? scope)
+    {
         _map = map ?? throw new ArgumentNullException(nameof(map));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _scope = scope;
