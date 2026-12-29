@@ -250,7 +250,7 @@ also call `app.MapNetOpenGridAssets()`.
   filtered dataset, honouring the column formatters and the current column order; EF Core streams it as one
   query. `.ExportFormat(...)` gives a column a text for the file other than the screen's (masking).
 - Bulk actions: `AddBulkAction(...)` puts your own buttons in the selection bar and `RowSelectable(...)`
-  limits which rows can be picked. A click only raises `netgrid:bulk-action` with the selected keys (also
+  limits which rows can be picked; `RowSelectionWhen(...)` limits who gets the selection at all. A click only raises `netgrid:bulk-action` with the selected keys (also
   through a same-origin `postMessage` when embedded in an iframe); your page does the work.
 - Readable filter chips: a hidden filter-only column shows its header, and `FilterValueLabels(...)` turns raw
   filter values into labels (an id into its name) with one batched call per column and request. The same labels

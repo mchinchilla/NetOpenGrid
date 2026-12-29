@@ -23,6 +23,7 @@ public sealed class GridRuntime<TItem> : IGridRuntime
     private readonly GridOptions<TItem> _options;
     private readonly IGridDataSource<TItem> _dataSource;
     private readonly Rendering.GridHtmlRenderer<TItem> _renderer;
+    private readonly Rendering.GridHtmlRenderer<TItem> _rendererWithoutSelection;
     private readonly NetOpenGridLocalizationOptions _locale;
     private readonly ILogger? _logger;
     private readonly GridColumn<TItem>[] _labelColumns;
@@ -69,7 +70,14 @@ public sealed class GridRuntime<TItem> : IGridRuntime
         }
         _labelColumns = options.Columns.Where(static c => c.FilterValueLabels is not null).ToArray();
         _renderer = new Rendering.GridHtmlRenderer<TItem>(options, assetOptions, localizationOptions);
+        _rendererWithoutSelection = options.RowSelectionWhen is null
+            ? _renderer
+            : new Rendering.GridHtmlRenderer<TItem>(options, assetOptions, localizationOptions, selection: false);
     }
+
+    /// <summary>The renderer of this request: without row selection when the grid gives it to others (<see cref="GridOptions{T}.RowSelectionWhen"/>).</summary>
+    private Rendering.GridHtmlRenderer<TItem> RendererFor(GridQuery query) =>
+        _options.RowSelectionWhen?.Invoke(query.Context) ?? true ? _renderer : _rendererWithoutSelection;
 
     public string Id => _options.Id;
 
@@ -232,7 +240,7 @@ public sealed class GridRuntime<TItem> : IGridRuntime
         {
             var grouped = await groupingSource.LoadGroupedAsync(normalization.Query, cancellationToken);
             var groupTotals = grouped.TotalGroups > 0 ? await LoadTotalsAsync(normalization.Query, cancellationToken) : null;
-            var groupedHtml = await _renderer.RenderGroupedRowsAsync(grouped, columnOrder, cancellationToken, groupTotals, hidden);
+            var groupedHtml = await RendererFor(normalization.Query).RenderGroupedRowsAsync(grouped, columnOrder, cancellationToken, groupTotals, hidden);
 
             return new GridRowsResponse(
                 groupedHtml,
@@ -248,7 +256,7 @@ public sealed class GridRuntime<TItem> : IGridRuntime
 
         var result = await LoadPageAsync(normalization, cancellationToken);
         var totals = await LoadTotalsAsync(result, cancellationToken);
-        var html = await _renderer.RenderRowsAsync(result, columnOrder, cancellationToken, totals, hidden);
+        var html = await RendererFor(normalization.Query).RenderRowsAsync(result, columnOrder, cancellationToken, totals, hidden);
 
         return new GridRowsResponse(
             html,
@@ -1073,19 +1081,20 @@ public sealed class GridRuntime<TItem> : IGridRuntime
         // ?embed=1 lo pone la página anfitriona en el src del iframe; abierto a pelo, el grid
         // sigue trayendo su propio cromo.
         var embedded = paint.Values.Get("embed") is "1" or "true";
-        return await _renderer.RenderShellAsync(paint.Result, paint.Options, embedded, cancellationToken);
+        return await paint.Renderer.RenderShellAsync(paint.Result, paint.Options, embedded, cancellationToken);
     }
 
     public async ValueTask<string> RenderFragmentAsync(GridRequestValues values, CancellationToken cancellationToken = default)
     {
         var paint = await FirstPaintAsync(values, cancellationToken);
-        return await _renderer.RenderFragmentAsync(paint.Result, paint.Options, cancellationToken);
+        return await paint.Renderer.RenderFragmentAsync(paint.Result, paint.Options, cancellationToken);
     }
 
     private readonly record struct FirstPaint(
         GridRequestValues Values,
         GridExecutionResult<TItem> Result,
-        Rendering.GridRenderOptions<TItem> Options);
+        Rendering.GridRenderOptions<TItem> Options,
+        Rendering.GridHtmlRenderer<TItem> Renderer);
 
     /// <summary>
     /// What the shell and the fragment paint first: the page of rows the request asks for, its totals
@@ -1127,7 +1136,7 @@ public sealed class GridRuntime<TItem> : IGridRuntime
             Detached = render.Detached,
             Deferred = deferred,
             ExportHidden = values.ExportHidden
-        });
+        }, RendererFor(normalization.Query));
     }
 
     /// <summary>The page of a grid whose rows were not asked for: nothing, and nothing known about how many there are.</summary>

@@ -1272,6 +1272,15 @@ which rows are selected, and your page decides what to do (confirm, call your AP
     with a `title` that says why).
 - **`RowSelectable(row => bool)`**: a row that fails it renders a disabled checkbox (with a `title`) and
   "select all" skips it. It carries no `data-id`, so it never shows up in the events.
+- **`RowSelectionWhen(context => bool)`** (1.16): row selection for some users only. It gets the request's services and
+  the context parameters; whoever fails it sees the grid as if it had no selection, also when paging. It only shapes the
+  page: authorize the endpoints your actions call.
+
+  ```csharp
+  .RowSelectionWhen(c => c.Services.GetRequiredService<IHttpContextAccessor>().HttpContext!.User.IsInRole("Admin"))
+  ```
+- **`WithSelectionExport(false)`** (1.16): takes "Export CSV" out of the selection bar. That button makes a
+  `POST …/export` your application serves; without one, take it out. The toolbar's export does not change.
 
 ### Events the grid raises
 
@@ -1664,6 +1673,8 @@ you scroll down, and only the blocks near the viewport stay in the DOM.
 | `.WithAggregateRows(rows)` | `Footer \| GroupHeader` | Rows that show the aggregates |
 | `.EnableRowSelection(keyFn)` | off | Floating bar + export; `keyFn` must be stable and unique |
 | `.WithSelectionScope(scope)` | `All` | `All`: the selection survives paging, sorting and filtering · `Page`: visible rows only |
+| `.RowSelectionWhen(fn)` | everyone | Requests that may select rows; the others see the grid without selection |
+| `.WithSelectionExport(bool)` | `true` | "Export CSV" in the selection bar (its `POST …/export` is served by the application) |
 | `.RowSelectable(fn)` | all | Rows that can be selected; the others get a disabled checkbox |
 | `.AddBulkAction(name, a => ...)` | — | Button in the selection bar: `.Label` · `.Icon` · `.Tone` · `.Confirm` · `.When` |
 | `.WithRowKey(keyFn)` | — | Row key without turning selection on (used by `Event` actions) |
@@ -1983,6 +1994,7 @@ NOG_TEST_POSTGRES="Host=localhost;Port=5432;Username=postgres;Password=…;Datab
   - [x] `GridSqlMap.CountCap`: capped count (`TotalCountIsCapped`, pager "more than N"); `GridSqlMap.SearchPredicateSql`: custom search predicate using `@q`, replacing the OR over `Searchable` columns. Virtual-scroll grids never use the cap (exact count). (1.4.0)
   - [x] Per-call scope (`NpgsqlGridScope`, one transaction for row-level security) and keyset paging with `GridSqlMap.KeyColumns`. (1.9.0)
   - [x] One database per tenant (`NpgsqlGridDatabase`). (1.15.0)
+  - [x] Row selection for some users only (`RowSelectionWhen`) and a bar without its export (`WithSelectionExport`). (1.16.0)
 - [x] Excel-style filters with per-value counts
 - [x] Pinned and reorderable columns
 - [x] Client label i18n

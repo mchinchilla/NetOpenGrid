@@ -62,8 +62,15 @@ public sealed class GridHtmlRenderer<TItem>
     private readonly string _actionsClass;
     private readonly ObjectPool<StringBuilder> _stringBuilderPool;
     private readonly bool _hasConditionalBulkActions;
+    private readonly bool _selection;
 
     public GridHtmlRenderer(GridOptions<TItem> options, NetOpenGridAssetOptions assetOptions, NetOpenGridLocalizationOptions? localizationOptions = null)
+        : this(options, assetOptions, localizationOptions, selection: true)
+    {
+    }
+
+    /// <summary>With <paramref name="selection"/> false it renders a grid as one without row selection (<c>RowSelectionWhen</c>).</summary>
+    internal GridHtmlRenderer(GridOptions<TItem> options, NetOpenGridAssetOptions assetOptions, NetOpenGridLocalizationOptions? localizationOptions, bool selection)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(assetOptions);
@@ -72,6 +79,7 @@ public sealed class GridHtmlRenderer<TItem>
         _locale = localizationOptions ?? new NetOpenGridLocalizationOptions();
         _visibleColumns = options.DisplayColumns;
         _actionsClass = ResponsiveClass(options.RowActionsHideBelow);
+        _selection = selection && options.EnableRowSelection;
         _hasConditionalBulkActions = options.BulkActions.Any(static a => a.When is not null);
         _stringBuilderPool = new DefaultObjectPoolProvider()
             .CreateStringBuilderPool(initialCapacity: 4096, maximumRetainedCapacity: 256 * 1024);
@@ -408,7 +416,7 @@ public sealed class GridHtmlRenderer<TItem>
 
     /// <summary>Expander + selection columns: the control cells before the first data column.</summary>
     private int LeadingControlColumns =>
-        (_options.HasRowDetail ? 1 : 0) + (_options.EnableRowSelection ? 1 : 0);
+        (_options.HasRowDetail ? 1 : 0) + (_selection ? 1 : 0);
 
     /// <summary>Expander/selection columns + leading non-aggregated columns: where a row label can go.</summary>
     private int LeadingLabelSpan(IReadOnlyList<GridColumn<TItem>> columns)
@@ -537,7 +545,7 @@ public sealed class GridHtmlRenderer<TItem>
         try
         {
             using var writer = new StringWriter(sb);
-            AppendGridRoot(writer, initialResult, ResolveColumns(render.ColumnOrder), render.Totals, render.HiddenFields, prefix, render.Deferred, render.ExportHidden ? GridExportFormats.None : _options.ExportFormats & GridExportFormats.All, !render.ExportHidden);
+            AppendGridRoot(writer, initialResult, ResolveColumns(render.ColumnOrder), render.Totals, render.HiddenFields, prefix, render.Deferred, render.ExportHidden ? GridExportFormats.None : _options.ExportFormats & GridExportFormats.All, _options.SelectionExport && !render.ExportHidden);
             AppendStateScript(writer, initialResult.Page, render, prefix);
             return ValueTask.FromResult(sb.ToString());
         }
@@ -743,7 +751,7 @@ public sealed class GridHtmlRenderer<TItem>
         w.Write(")\" data-netgrid class=\"space-y-4\"");
 
         // The client keeps the selection across pages unless the grid asks for a page-only one.
-        if (_options.EnableRowSelection && _options.SelectionScope == GridSelectionScope.Page)
+        if (_selection && _options.SelectionScope == GridSelectionScope.Page)
         {
             w.Write(" data-selection-scope=\"page\"");
         }
@@ -770,7 +778,7 @@ public sealed class GridHtmlRenderer<TItem>
         AppendTableCard(w, initialResult, columns, totals, hiddenFields, deferred);
         AppendPager(w);
 
-        if (_options.EnableRowSelection && _options.RowKey is not null)
+        if (_selection && _options.RowKey is not null)
         {
             AppendSelectionBar(w, routePrefix, exportSelection);
         }
@@ -1173,7 +1181,7 @@ public sealed class GridHtmlRenderer<TItem>
             w.Write("</span></th>");
         }
 
-        if (_options.EnableRowSelection && _options.RowKey is not null)
+        if (_selection && _options.RowKey is not null)
         {
             // Pinned header cells need an opaque background: the thead's translucent one lets the
             // columns scrolling underneath show through. Same colour, mixed over the card.
@@ -1535,7 +1543,7 @@ public sealed class GridHtmlRenderer<TItem>
     private void AppendSelectionBar(TextWriter w, string routePrefix, bool export)
     {
         w.Write("<div x-show=\"selected.length > 0\" x-cloak x-transition ");
-        w.Write("class=\"fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-4 rounded-full bg-neutral-900 px-5 py-2.5 text-white shadow-lg dark:bg-white dark:text-neutral-900\">");
+        w.Write("class=\"fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-4 rounded-full bg-neutral-900 px-5 py-2.5 text-white shadow-lg max-sm:inset-x-4 max-sm:translate-x-0 max-sm:flex-wrap max-sm:justify-center max-sm:gap-y-2 max-sm:rounded-xl dark:bg-white dark:text-neutral-900\">");
         w.Write("<span class=\"text-sm font-medium\" x-text=\"selectedLabel\"></span>");
 
         // Host-defined bulk actions: each button only raises netgrid:bulk-action with the keys.
@@ -1655,7 +1663,7 @@ public sealed class GridHtmlRenderer<TItem>
     {
         // rowKey is only set for a row the user may select: an unselectable row carries no data-id,
         // so "select all" and the selection events never see it.
-        var selectionKey = _options.EnableRowSelection ? _options.RowKey?.Invoke(item) : null;
+        var selectionKey = _selection ? _options.RowKey?.Invoke(item) : null;
         var rowKey = selectionKey is not null && (_options.RowSelectable?.Invoke(item) ?? true) ? selectionKey : null;
 
         var rowHref = _options.RowLink is { } rowLink ? GridUrl.Safe(rowLink(item)) : null;
@@ -1696,7 +1704,7 @@ public sealed class GridHtmlRenderer<TItem>
             w.Write('"');
         }
 
-        if (_options.EnableRowSelection && rowKey is not null)
+        if (_selection && rowKey is not null)
         {
             w.Write(" data-id=\"");
             AppendEncoded(w, rowKey);
@@ -1763,7 +1771,7 @@ public sealed class GridHtmlRenderer<TItem>
         }
 
         // The cell is always there (the header has one); only its checkbox depends on the row.
-        if (_options.EnableRowSelection && _options.RowKey is not null)
+        if (_selection && _options.RowKey is not null)
         {
             w.Write("<td data-pin=\"__select\" class=\"left-0 sticky left-0 z-10 w-10 border-r border-neutral-100 bg-white px-4 py-2 align-middle hover:bg-brand-50/40 dark:border-neutral-800/60 dark:bg-neutral-900 dark:hover:bg-white/[0.04]\">");
             if (rowKey is not null)

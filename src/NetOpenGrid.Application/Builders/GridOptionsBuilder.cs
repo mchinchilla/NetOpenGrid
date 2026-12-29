@@ -47,6 +47,8 @@ public sealed class GridOptionsBuilder<T>
     private string _emptyMessage = "No records found.";
     private Func<T, string?>? _rowKey;
     private bool _enableRowSelection;
+    private Func<GridRequestContext, bool>? _rowSelectionWhen;
+    private bool _selectionExport = true;
     private GridSelectionScope _selectionScope = GridSelectionScope.All;
     private Func<T, bool>? _rowSelectable;
     private readonly List<GridBulkAction<T>> _bulkActions = [];
@@ -482,6 +484,29 @@ public sealed class GridOptionsBuilder<T>
     }
 
     /// <summary>
+    /// Row selection only for the requests that pass <paramref name="condition"/>, for a grid whose bulk actions belong to some
+    /// users: it gets the request's services and the grid's context parameters. The others get the grid as if it had no selection,
+    /// in the page and in every rows request. It only shapes the page: authorize the endpoints your bulk actions call.
+    /// Needs <c>EnableRowSelection</c>.
+    /// </summary>
+    public GridOptionsBuilder<T> RowSelectionWhen(Func<GridRequestContext, bool> condition)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+        _rowSelectionWhen = condition;
+        return this;
+    }
+
+    /// <summary>
+    /// False takes "Export" out of the selection bar, for a host that does not serve its <c>POST …/export</c>. The toolbar's export
+    /// (<see cref="WithExportFormats"/>) does not change. Needs <c>EnableRowSelection</c>.
+    /// </summary>
+    public GridOptionsBuilder<T> WithSelectionExport(bool enabled = true)
+    {
+        _selectionExport = enabled;
+        return this;
+    }
+
+    /// <summary>
     /// Limits which rows can be selected: a row that fails <paramref name="predicate"/> gets a
     /// disabled checkbox and "select all" skips it. Needs <c>EnableRowSelection</c>.
     /// </summary>
@@ -592,6 +617,8 @@ public sealed class GridOptionsBuilder<T>
             EnableRowSelection = _enableRowSelection,
             RowKey = _rowKey,
             RowSelectable = _rowSelectable,
+            RowSelectionWhen = _rowSelectionWhen,
+            SelectionExport = _selectionExport,
             SelectionScope = _selectionScope,
             BulkActions = _bulkActions.ToArray(),
             RowLink = _rowLink,
@@ -667,6 +694,10 @@ public sealed class GridOptionsBuilder<T>
         }
 
         GridBulkActionRules.Validate(_enableRowSelection, _bulkActions.Count > 0, _rowSelectable is not null);
+        if (!_enableRowSelection && (_rowSelectionWhen is not null || !_selectionExport))
+        {
+            throw new GridConfigurationException("RowSelectionWhen and WithSelectionExport need row selection: call EnableRowSelection(...).");
+        }
 
         if (_rowActions.Any(static a => a.Kind == RowActionKind.Event) && _rowKey is null)
         {

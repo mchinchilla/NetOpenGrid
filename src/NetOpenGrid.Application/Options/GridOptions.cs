@@ -126,6 +126,15 @@ public sealed class GridOptions<T>
     public Func<T, bool>? RowSelectable { get; init; }
 
     /// <summary>
+    /// Whether the request may select rows; null means every one may. Without it the grid renders, page and rows alike, as one
+    /// without row selection. It only shapes the page: the host still authorizes what its bulk actions call.
+    /// </summary>
+    public Func<GridRequestContext, bool>? RowSelectionWhen { get; init; }
+
+    /// <summary>The selection bar offers to export the selected rows, with a <c>POST …/export</c> the host serves (default: yes).</summary>
+    public bool SelectionExport { get; init; } = true;
+
+    /// <summary>
     /// Host-defined buttons in the selection bar. Each one raises <c>netgrid:bulk-action</c> with the
     /// selected keys; nothing runs on the server.
     /// </summary>

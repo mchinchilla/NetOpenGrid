@@ -3,6 +3,21 @@
 Los paquetes `NetOpenGrid`, `NetOpenGrid.Infrastructure`, `NetOpenGrid.Application`, `NetOpenGrid.Domain`,
 `NetOpenGrid.Persistence.EFCore` y `NetOpenGrid.Persistence.Npgsql` comparten número de versión.
 
+## 1.16.0
+
+### Nuevo
+
+- **`RowSelectionWhen(contexto => bool)`:** la selección de filas, solo para las peticiones que cumplen; por ejemplo, las de
+  quien puede ejecutar las acciones masivas. Recibe los servicios de la petición y los parámetros de contexto. Los demás ven
+  el grid como si no tuviera selección, en la página y en cada petición de filas. Antes había que registrarlo dos veces.
+- **`WithSelectionExport(false)`:** la barra de selección sin «Exportar CSV», para una aplicación que no atiende ese
+  `POST …/export`. El export de la barra de herramientas no cambia. Por defecto sigue como estaba.
+- Los dos, también en `JsonGridOptionsBuilder`.
+
+### Corregido
+
+- **Teléfono:** la barra de selección se cortaba por los lados. Por debajo de `sm` ocupa el ancho y pasa a dos renglones.
+
 ## 1.15.0
 
 ### Nuevo

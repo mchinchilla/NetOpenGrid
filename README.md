@@ -1268,6 +1268,15 @@ página con las claves de las filas marcadas, y tu página decide (confirmar, ll
     con un `title` que lo explica).
 - **`RowSelectable(fila => bool)`**: una fila que no cumple se dibuja con el checkbox deshabilitado (y un `title`),
   y "seleccionar todo" la salta. No lleva `data-id`, así que nunca aparece en los eventos.
+- **`RowSelectionWhen(contexto => bool)`** (1.16): la selección, solo para algunos usuarios. Recibe los servicios de la
+  petición y los parámetros de contexto; quien no cumple ve el grid como si no tuviera selección, también al paginar.
+  Solo da forma a la página: autorice los endpoints a los que llaman sus acciones.
+
+  ```csharp
+  .RowSelectionWhen(c => c.Services.GetRequiredService<IHttpContextAccessor>().HttpContext!.User.IsInRole("Admin"))
+  ```
+- **`WithSelectionExport(false)`** (1.16): quita «Exportar CSV» de la barra de selección. Ese botón hace un
+  `POST …/export` que atiende su aplicación; si no lo tiene, quítelo. El export de la barra de herramientas no cambia.
 
 ### Eventos que salen del grid
 
@@ -1664,6 +1673,8 @@ bloques mientras bajas, y en el DOM solo quedan los bloques cerca de lo que ves.
 | `.WithAggregateRows(rows)` | `Footer \| GroupHeader` | Filas donde se muestran los agregados |
 | `.EnableRowSelection(keyFn)` | off | Barra flotante + export; `keyFn` debe ser estable y único |
 | `.WithSelectionScope(scope)` | `All` | `All`: la selección sobrevive a página, orden y filtros · `Page`: solo las filas visibles |
+| `.RowSelectionWhen(fn)` | todos | Peticiones que pueden seleccionar filas; el resto ve el grid sin selección |
+| `.WithSelectionExport(bool)` | `true` | «Exportar CSV» en la barra de selección (su `POST …/export` lo atiende la aplicación) |
 | `.RowSelectable(fn)` | todas | Filas que se pueden seleccionar; el resto lleva el checkbox deshabilitado |
 | `.AddBulkAction(name, a => ...)` | — | Botón en la barra de selección: `.Label` · `.Icon` · `.Tone` · `.Confirm` · `.When` |
 | `.WithRowKey(keyFn)` | — | Clave de fila sin activar la selección (la usan las acciones `Event`) |
@@ -1983,6 +1994,7 @@ NOG_TEST_POSTGRES="Host=localhost;Port=5432;Username=postgres;Password=…;Datab
   - [x] `GridSqlMap.CountCap`: conteo con tope (`TotalCountIsCapped`, pager "más de N"); `GridSqlMap.SearchPredicateSql`: predicado de búsqueda propio con `@q` que reemplaza el OR de columnas `Searchable`. Las grids con scroll virtual nunca usan el tope (conteo exacto). (1.4.0)
   - [x] Ámbito por llamada (`NpgsqlGridScope`, una transacción para row-level security) y paginación keyset con `GridSqlMap.KeyColumns`. (1.9.0)
   - [x] Una base por inquilino (`NpgsqlGridDatabase`). (1.15.0)
+  - [x] Selección solo para algunos usuarios (`RowSelectionWhen`) y barra sin su export (`WithSelectionExport`). (1.16.0)
 - [x] Filtros tipo Excel con conteo por valor
 - [x] Columnas fijadas (pin) y reordenables
 - [x] i18n de labels del cliente
