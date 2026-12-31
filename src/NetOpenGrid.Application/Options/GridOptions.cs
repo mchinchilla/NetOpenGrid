@@ -100,6 +100,9 @@ public sealed class GridOptions<T>
     /// <summary>Drop zone above the table: drag a column header in to group by it, drag chips to reorder levels.</summary>
     public bool EnableGroupPanel { get; init; } = true;
 
+    /// <summary>The search box of the toolbar (default: yes). Without it a <c>q</c> in the request is ignored.</summary>
+    public bool EnableSearch { get; init; } = true;
+
     /// <summary>Toolbar menu to show/hide columns (choice persisted per browser and in the URL).</summary>
     public bool EnableColumnChooser { get; init; } = true;
 

@@ -1666,6 +1666,7 @@ bloques mientras bajas, y en el DOM solo quedan los bloques cerca de lo que ves.
 | `.WithExportFormats(formats)` | `Csv \| Xlsx` | Formatos del botón y del endpoint de export |
 | `.WithColumnResize(bool)` | `true` | Tiradores para redimensionar columnas |
 | `.WithColumnChooser(bool)` | `true` | Menú para mostrar/ocultar columnas |
+| `.WithSearch(bool)` | `true` | Cuadro de búsqueda global; sin él, `q` se ignora |
 | `.WithThemeToggle(bool)` | `true` | Botón claro/oscuro; apágalo si la página anfitriona maneja el tema (el grid sigue su `.dark`) |
 | `.WithHeadingLevel(n)` | `1` | Nivel del encabezado del título (1–6); `2` si la página anfitriona ya tiene su `<h1>` |
 | `.WithVirtualScroll(blockSize, height)` | off | Scroll virtual por bloques en vez de paginador |
@@ -1995,6 +1996,7 @@ NOG_TEST_POSTGRES="Host=localhost;Port=5432;Username=postgres;Password=…;Datab
   - [x] Ámbito por llamada (`NpgsqlGridScope`, una transacción para row-level security) y paginación keyset con `GridSqlMap.KeyColumns`. (1.9.0)
   - [x] Una base por inquilino (`NpgsqlGridDatabase`). (1.15.0)
   - [x] Selección solo para algunos usuarios (`RowSelectionWhen`) y barra sin su export (`WithSelectionExport`). (1.16.0)
+  - [x] Barra sin el cuadro de búsqueda (`WithSearch(false)`). (1.17.0)
 - [x] Filtros tipo Excel con conteo por valor
 - [x] Columnas fijadas (pin) y reordenables
 - [x] i18n de labels del cliente

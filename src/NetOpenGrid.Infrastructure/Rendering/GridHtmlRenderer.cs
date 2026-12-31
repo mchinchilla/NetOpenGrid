@@ -809,18 +809,25 @@ public sealed class GridHtmlRenderer<TItem>
 
         w.Write("<span class=\"text-sm text-neutral-500 dark:text-neutral-400\" x-text=\"recordsLabel\"></span>");
 
-        w.Write("<div class=\"relative w-full sm:ml-auto sm:w-64\">");
-        w.Write("<span class=\"pointer-events-none absolute left-3 top-2 text-neutral-400\">");
-        w.Write(SearchIcon);
-        w.Write("</span>");
-        w.Write("<input type=\"search\" x-model=\"q\" @input.debounce.");
-        w.Write(debounceMs.ToString(CultureInfo.InvariantCulture));
-        w.Write("ms=\"onSearch()\" placeholder=\"");
-        w.Write(L("search.placeholder"));
-        w.Write("\" aria-label=\"");
-        w.Write(L("search.aria"));
-        w.Write("\" class=\"input-base pl-9\">");
-        w.Write("</div>");
+        if (_options.EnableSearch)
+        {
+            w.Write("<div class=\"relative w-full sm:ml-auto sm:w-64\">");
+            w.Write("<span class=\"pointer-events-none absolute left-3 top-2 text-neutral-400\">");
+            w.Write(SearchIcon);
+            w.Write("</span>");
+            w.Write("<input type=\"search\" x-model=\"q\" @input.debounce.");
+            w.Write(debounceMs.ToString(CultureInfo.InvariantCulture));
+            w.Write("ms=\"onSearch()\" placeholder=\"");
+            w.Write(L("search.placeholder"));
+            w.Write("\" aria-label=\"");
+            w.Write(L("search.aria"));
+            w.Write("\" class=\"input-base pl-9\">");
+            w.Write("</div>");
+        }
+        else
+        {
+            w.Write("<div class=\"flex-1\"></div>"); // the tools stay at the end
+        }
 
         // A grid with keyset paging does not group (a group is a count over the whole table).
         if (_options.Keyset is null)

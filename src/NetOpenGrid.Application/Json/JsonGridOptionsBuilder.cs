@@ -34,6 +34,7 @@ public sealed class JsonGridOptionsBuilder
     private bool _enableSavedViews = true;
     private bool _enableColumnResize = true;
     private bool _enableColumnChooser = true;
+    private bool _enableSearch = true;
     private bool _enableThemeToggle = true;
     private int _headingLevel = 1;
     private bool _enableGroupPanel = true;
@@ -93,6 +94,12 @@ public sealed class JsonGridOptionsBuilder
 
     public JsonGridOptionsBuilder WithGroupPanel(bool enabled = true) { _enableGroupPanel = enabled; return this; }
     public JsonGridOptionsBuilder WithColumnChooser(bool enabled = true) { _enableColumnChooser = enabled; return this; }
+
+    /// <summary>
+    /// False takes the search box out of the toolbar, for a grid with nothing to look for by text (default: on). A search that comes
+    /// in the address (<c>q</c>) is ignored then: rows are never hidden by a search nobody can see.
+    /// </summary>
+    public JsonGridOptionsBuilder WithSearch(bool enabled = true) { _enableSearch = enabled; return this; }
 
     /// <summary>Heading level of the toolbar title (1–6, default 1): 2 when the host page already has its own &lt;h1&gt;.</summary>
     public JsonGridOptionsBuilder WithHeadingLevel(int level)
@@ -386,6 +393,7 @@ public sealed class JsonGridOptionsBuilder
             EnableSavedViews = _enableSavedViews,
             EnableColumnResize = _enableColumnResize,
             EnableColumnChooser = _enableColumnChooser,
+            EnableSearch = _enableSearch,
             EnableThemeToggle = _enableThemeToggle,
             HeadingLevel = _headingLevel,
             EnableGroupPanel = _enableGroupPanel,

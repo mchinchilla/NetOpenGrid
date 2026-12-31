@@ -35,6 +35,7 @@ public sealed class GridOptionsBuilder<T>
     private bool _enableSavedViews = true;
     private bool _enableColumnResize = true;
     private bool _enableColumnChooser = true;
+    private bool _enableSearch = true;
     private bool _enableThemeToggle = true;
     private int _headingLevel = 1;
     private bool _enableGroupPanel = true;
@@ -260,6 +261,16 @@ public sealed class GridOptionsBuilder<T>
     public GridOptionsBuilder<T> WithGroupPanel(bool enabled = true)
     {
         _enableGroupPanel = enabled;
+        return this;
+    }
+
+    /// <summary>
+    /// False takes the search box out of the toolbar, for a grid with nothing to look for by text (default: on). A search that comes
+    /// in the address (<c>q</c>) is ignored then: rows are never hidden by a search nobody can see.
+    /// </summary>
+    public GridOptionsBuilder<T> WithSearch(bool enabled = true)
+    {
+        _enableSearch = enabled;
         return this;
     }
 
@@ -603,6 +614,7 @@ public sealed class GridOptionsBuilder<T>
             EnableSavedViews = _enableSavedViews,
             EnableColumnResize = _enableColumnResize,
             EnableColumnChooser = _enableColumnChooser,
+            EnableSearch = _enableSearch,
             EnableThemeToggle = _enableThemeToggle,
             HeadingLevel = _headingLevel,
             // Keyset paging has no grouping (a group count is the very scan this mode avoids).

@@ -52,7 +52,7 @@ public static class GridRequestParser
         var sorts = ParseSorts(values.GetAll(SortParam), options, warnings);
         var invalidFilters = new List<FilterDescriptor>();
         var filters = ParseFilters(values.GetAll(FilterParam), options, warnings, invalidFilters);
-        var search = ParseSearch(values.Get(SearchParam), warnings);
+        var search = ParseSearch(values.Get(SearchParam), options.EnableSearch, warnings);
         var groupBy = keyset ? IgnoreGroupBy(values, warnings) : ParseGroupBy(values, options, warnings);
         var expanded = keyset ? [] : ParseExpanded(values, warnings);
 
@@ -383,10 +383,16 @@ public static class GridRequestParser
         return tokens.Where(static t => t.Length > 0);
     }
 
-    private static string? ParseSearch(string? raw, List<string> warnings)
+    private static string? ParseSearch(string? raw, bool enabled, List<string> warnings)
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
+            return null;
+        }
+
+        if (!enabled)
+        {
+            warnings.Add("Ignored the search: the grid has none.");
             return null;
         }
 

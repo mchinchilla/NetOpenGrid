@@ -1666,6 +1666,7 @@ you scroll down, and only the blocks near the viewport stay in the DOM.
 | `.WithExportFormats(formats)` | `Csv \| Xlsx` | Formats offered by the export button and endpoint |
 | `.WithColumnResize(bool)` | `true` | Column resize handles |
 | `.WithColumnChooser(bool)` | `true` | Show/hide columns menu |
+| `.WithSearch(bool)` | `true` | Global search box; without it, `q` is ignored |
 | `.WithThemeToggle(bool)` | `true` | Light/dark button; turn it off when the host page owns the theme (the grid follows its `.dark`) |
 | `.WithHeadingLevel(n)` | `1` | Heading level of the title (1–6); `2` when the host page already has its `<h1>` |
 | `.WithVirtualScroll(blockSize, height)` | off | Block-based virtual scroll instead of the pager |
@@ -1995,6 +1996,7 @@ NOG_TEST_POSTGRES="Host=localhost;Port=5432;Username=postgres;Password=…;Datab
   - [x] Per-call scope (`NpgsqlGridScope`, one transaction for row-level security) and keyset paging with `GridSqlMap.KeyColumns`. (1.9.0)
   - [x] One database per tenant (`NpgsqlGridDatabase`). (1.15.0)
   - [x] Row selection for some users only (`RowSelectionWhen`) and a bar without its export (`WithSelectionExport`). (1.16.0)
+  - [x] A toolbar without the search box (`WithSearch(false)`). (1.17.0)
 - [x] Excel-style filters with per-value counts
 - [x] Pinned and reorderable columns
 - [x] Client label i18n

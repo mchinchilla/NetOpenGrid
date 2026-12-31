@@ -3,6 +3,14 @@
 Los paquetes `NetOpenGrid`, `NetOpenGrid.Infrastructure`, `NetOpenGrid.Application`, `NetOpenGrid.Domain`,
 `NetOpenGrid.Persistence.EFCore` y `NetOpenGrid.Persistence.Npgsql` comparten número de versión.
 
+## 1.17.0
+
+### Nuevo
+
+- **`WithSearch(false)`:** la barra de herramientas sin el cuadro de búsqueda, para un grid donde no hay nada que buscar por
+  texto. Una búsqueda que llegue en la dirección (`q`) se ignora con un aviso: ninguna fila queda oculta por una búsqueda que
+  nadie ve. También en `JsonGridOptionsBuilder`. Por defecto sigue como estaba.
+
 ## 1.16.0
 
 ### Nuevo
